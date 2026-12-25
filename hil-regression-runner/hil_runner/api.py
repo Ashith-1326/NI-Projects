@@ -28,6 +28,19 @@ from .hardware.simulator import SimulatedDAQ
 
 ROOT = Path(__file__).resolve().parent.parent
 SUITE_PATH = os.environ.get("HIL_SUITE", str(ROOT / "examples/suites/motor_controller.json"))
+SUITES = {
+    "motor_controller": ROOT / "examples/suites/motor_controller.json",
+    "power_supply": ROOT / "examples/suites/power_supply.json",
+    "sensor_frontend": ROOT / "examples/suites/sensor_frontend.json",
+}
+
+
+def _suite(name: str | None):
+    if name is None:
+        return load_suite(SUITE_PATH)
+    if name not in SUITES:
+        raise HTTPException(404, f"unknown suite {name}; choose from {sorted(SUITES)}")
+    return load_suite(SUITES[name])
 PRESETS = {
     "v1.0.0": ROOT / "examples/firmware/v1.0.0.json",
     "v1.1.0": ROOT / "examples/firmware/v1.1.0-regressed.json",
@@ -62,6 +75,7 @@ class DeployRequest(BaseModel):
     version: str = Field(min_length=1, max_length=40)
     params: dict[str, float] = {}
     notes: str = ""
+    suite: str | None = None
 
 
 def _state() -> dict:
@@ -101,9 +115,21 @@ def state() -> dict:
     return _state()
 
 
+@app.get("/api/suites")
+def suites() -> list[dict]:
+    out = []
+    for key, path in SUITES.items():
+        s = load_suite(path)
+        baseline = store.get_baseline(s.name)
+        out.append({"id": key, "name": s.name, "description": s.description,
+                    "cases": len(s.cases),
+                    "baseline_version": baseline[0] if baseline else None})
+    return out
+
+
 @app.get("/api/suite")
-def suite() -> dict:
-    s = load_suite(SUITE_PATH)
+def suite(name: str | None = None) -> dict:
+    s = _suite(name)
     return {"name": s.name, "description": s.description,
             "cases": [{"id": c.id, "name": c.name, "stimulus": c.stimulus,
                        "amplitude": c.amplitude, "tags": c.tags} for c in s.cases]}
@@ -118,7 +144,7 @@ def presets() -> dict:
 def baseline(req: DeployRequest) -> dict:
     bundle = FirmwareBundle(req.version, req.params, req.notes).seal()
     try:
-        run = manager.establish_baseline(bundle, load_suite(SUITE_PATH))
+        run = manager.establish_baseline(bundle, _suite(req.suite))
     except RuntimeError as exc:
         raise HTTPException(422, str(exc)) from exc
     return {"run": run.to_dict(), "state": _state()}
@@ -129,17 +155,17 @@ def deploy(req: DeployRequest) -> dict:
     """Deploy a candidate build; auto-rolls back on any regression."""
     bundle = FirmwareBundle(req.version, req.params, req.notes).seal()
     try:
-        return _outcome(manager.deploy(bundle, load_suite(SUITE_PATH)))
+        return _outcome(manager.deploy(bundle, _suite(req.suite)))
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
 
 
 @app.post("/api/deploy-preset/{version}")
-def deploy_preset(version: str) -> dict:
+def deploy_preset(version: str, suite: str | None = None) -> dict:
     if version not in PRESETS:
         raise HTTPException(404, f"unknown preset {version}")
     bundle = load_firmware(PRESETS[version])
-    suite_obj = load_suite(SUITE_PATH)
+    suite_obj = _suite(suite)
     if version == "v1.0.0":
         run = manager.establish_baseline(bundle, suite_obj)
         return {"action": "baseline_established", "active_version": version,
@@ -182,6 +208,7 @@ def reset() -> dict:
 
 class RepeatabilityRequest(BaseModel):
     repetitions: int = Field(default=30, ge=5, le=200)
+    suite: str | None = None
 
 
 @app.post("/api/repeatability")
@@ -189,16 +216,19 @@ def repeatability(req: RepeatabilityRequest) -> dict:
     """Cpk process-capability study on the active firmware."""
     if dut.current_version() == "unprovisioned":
         raise HTTPException(409, "deploy a build first, then run the study")
-    return repeatability_study(Runner(dut), load_suite(SUITE_PATH), req.repetitions)
+    return repeatability_study(Runner(dut), _suite(req.suite), req.repetitions)
 
 
 @app.get("/api/trends")
-def trends(case_id: str = "step_response_2v", metric: str = "steady_state") -> dict:
+def trends(case_id: str | None = None, metric: str = "steady_state",
+           suite: str | None = None) -> dict:
     """SPC trend of one metric across stored runs, with control limits."""
-    suite_obj = load_suite(SUITE_PATH)
+    suite_obj = _suite(suite)
+    case_id = case_id or suite_obj.cases[0].id
     baseline = store.get_baseline(suite_obj.name)
     baseline_value = baseline[1].get(case_id, {}).get(metric) if baseline else None
-    return trend_series(store.all_runs(100), case_id, metric, baseline_value)
+    runs = [r for r in store.all_runs(100) if r["suite"] == suite_obj.name]
+    return trend_series(runs, case_id, metric, baseline_value)
 
 
 @app.get("/api/runs")

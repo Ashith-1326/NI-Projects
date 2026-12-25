@@ -223,3 +223,10 @@ footer b{color:var(--text)}
 .verdict-MARGINAL{color:var(--amber);font-weight:800}
 .verdict-NOT_CAPABLE{color:var(--red);font-weight:800}
 @media (max-width:1020px){.analytics-grid{grid-template-columns:1fr}}
+
+.suite-picker{display:flex;gap:10px;flex-wrap:wrap;margin:-8px 0 20px}
+.suite-btn{appearance:none;cursor:pointer;border:1px solid var(--border);background:var(--panel);
+  color:var(--muted);padding:10px 18px;border-radius:999px;font:600 .88rem var(--font);transition:all .2s}
+.suite-btn:hover{color:var(--text);border-color:rgba(148,197,255,.45)}
+.suite-btn.selected{color:#06202b;background:linear-gradient(92deg,var(--cyan),var(--teal));
+  border-color:transparent;box-shadow:0 8px 26px rgba(34,211,238,.35)}

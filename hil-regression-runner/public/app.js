@@ -4,6 +4,7 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let busy = false;
 let lastRun = null;
+let currentSuite = "motor_controller";
 
 /* ── API ─────────────────────────────────────────────────────────────── */
 async function api(path, options = {}) {
@@ -187,11 +188,12 @@ async function refreshPanels() {
 
 /* ── Flows ───────────────────────────────────────────────────────────── */
 async function ensureBaseline() {
-  const state = await api("/api/state");
-  if (!state.baseline_version) {
+  const suites = await api("/api/suites");
+  const mine = suites.find((s) => s.id === currentSuite);
+  if (!mine?.baseline_version) {
     pipe("baseline", "active");
     verdict("busy", "◌", "Establishing golden baseline…", "Flashing v1.0.0 and running the suite.");
-    const res = await post("/api/deploy-preset/v1.0.0");
+    const res = await post(`/api/deploy-preset/v1.0.0?suite=${currentSuite}`);
     renderState(res.state);
     pipe("baseline", "done");
     await sleep(450);
@@ -235,7 +237,7 @@ async function deployPreset(version) {
       version === "v1.0.0" ? "Flashing known-good build." : "Flashing candidate, then running the regression gate.");
     await sleep(550);
     pipe("deploy", "done"); pipe("gate", "active");
-    const res = await post(`/api/deploy-preset/${version}`);
+    const res = await post(`/api/deploy-preset/${version}?suite=${currentSuite}`);
     await sleep(500);
     showOutcome(res, `Deploy ${version}`);
     await refreshPanels(); refreshTrend();
@@ -253,6 +255,8 @@ async function runDemo() {
   setBusy(true);
   try {
     await post("/api/reset");
+    currentSuite = "motor_controller";
+    $$(".suite-btn").forEach((b) => b.classList.toggle("selected", b.dataset.suite === currentSuite));
     pipe("reset");
     toast("▶ Live demo: baseline → regressed build → auto-rollback → fixed build");
     for (const version of ["v1.0.0", "v1.1.0", "v1.1.1"]) {
@@ -266,7 +270,7 @@ async function runDemo() {
         "Running the 6-case HIL regression suite.");
       await sleep(800);
       pipe("deploy", "done"); pipe("gate", "active");
-      const res = await post(`/api/deploy-preset/${version}`);
+      const res = await post(`/api/deploy-preset/${version}?suite=${currentSuite}`);
       await sleep(650);
       showOutcome(res, `Demo · ${version}`);
       await refreshPanels(); refreshTrend();
@@ -303,7 +307,7 @@ async function deployCustom() {
       `gain ${params.gain.toFixed(3)} · offset ${(params.offset * 1000).toFixed(0)} mV · τ ${(params.time_constant_s * 1000).toFixed(0)} ms`);
     await sleep(550);
     pipe("deploy", "done"); pipe("gate", "active");
-    const res = await post("/api/deploy", { version, params, notes: "custom build from dashboard" });
+    const res = await post("/api/deploy", { version, params, suite: currentSuite, notes: "custom build from dashboard" });
     await sleep(500);
     showOutcome(res, `Custom build ${version}`);
     await refreshPanels(); refreshTrend();
@@ -324,7 +328,7 @@ async function runCpk() {
   try {
     await ensureBaseline();
     toast("Running 30-unit repeatability study…");
-    const r = await post("/api/repeatability", { repetitions: 30 });
+    const r = await post("/api/repeatability", { repetitions: 30, suite: currentSuite });
     $("#cpk-summary").innerHTML =
       `Worst-case Cpk <b>${r.worst_cpk?.toFixed(2) ?? "—"}</b> · ` +
       `<span class="verdict-${r.overall_verdict}">${r.overall_verdict}</span> · ` +
@@ -345,7 +349,7 @@ async function runCpk() {
 
 async function refreshTrend() {
   try {
-    const t = await api("/api/trends?case_id=step_response_2v&metric=steady_state");
+    const t = await api(`/api/trends?suite=${currentSuite}&metric=steady_state`);
     const canvas = $("#trend-chart");
     if (!t.points.length) return;
     const dpr = window.devicePixelRatio || 1;
@@ -429,6 +433,15 @@ async function init() {
     b.addEventListener("click", () => deployPreset(b.dataset.preset)));
   $("#btn-custom").addEventListener("click", deployCustom);
   $("#btn-cpk").addEventListener("click", runCpk);
+  $$(".suite-btn").forEach((b) => b.addEventListener("click", () => {
+    if (busy) return;
+    currentSuite = b.dataset.suite;
+    $$(".suite-btn").forEach((x) => x.classList.toggle("selected", x === b));
+    pipe("reset");
+    verdict("idle", "◎", `Suite selected: ${b.textContent.trim()}`,
+      "Deploy a preset or custom build — baseline is established automatically if needed.");
+    refreshTrend();
+  }));
   $("#btn-reset").addEventListener("click", async () => {
     if (busy) return;
     await post("/api/reset").catch(() => {});

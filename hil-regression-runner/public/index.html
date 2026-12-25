@@ -83,6 +83,11 @@
   <section class="section">
     <h2><span class="sec-num">01</span> Control deck</h2>
     <p class="sec-sub">Deploy a preset build — or engineer your own regression with the sliders and watch the gate catch it.</p>
+    <div class="suite-picker" role="tablist" aria-label="Test suite">
+      <button class="suite-btn selected" data-suite="motor_controller">⚙ Motor controller · 6 cases</button>
+      <button class="suite-btn" data-suite="power_supply">⚡ Power supply · 5 cases</button>
+      <button class="suite-btn" data-suite="sensor_frontend">📡 Sensor front-end · 5 cases</button>
+    </div>
     <div class="deck">
       <article class="fw-card glass">
         <div class="fw-top"><span class="fw-ver">v1.0.0</span><span class="tag tag-green">KNOWN-GOOD</span></div>
@@ -145,7 +150,7 @@
         <tbody></tbody></table>
       </div>
       <div class="glass panel analytics-panel">
-        <div class="analytics-head"><h3>SPC trend · step_response_2v steady-state</h3></div>
+        <div class="analytics-head"><h3>SPC trend · first-case steady-state</h3></div>
         <canvas id="trend-chart" height="230"></canvas>
         <p class="wave-caption" id="trend-caption">Run the demo to populate the trend — watch v1.1.0 spike out of the band.</p>
       </div>

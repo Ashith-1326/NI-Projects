@@ -198,3 +198,15 @@ def test_trend_series_flags_regressed_run(tmp_path):
     values = [p["value"] for p in trend["points"]]
     assert max(values) > 2.3 and min(values) < 2.05
     assert any(p["drift_pct"] > 3 for p in trend["points"])
+
+
+def test_all_suites_catch_regressed_firmware(tmp_path):
+    for suite_file in ("motor_controller.json", "power_supply.json", "sensor_frontend.json"):
+        mgr = DeploymentManager(SimulatedDAQ(), Store(tmp_path / f"{suite_file}.db"),
+                                tmp_path / f"{suite_file}.json")
+        suite = load_suite(ROOT / "examples/suites" / suite_file)
+        mgr.establish_baseline(load_firmware(ROOT / "examples/firmware/v1.0.0.json"), suite)
+        bad = mgr.deploy(load_firmware(ROOT / "examples/firmware/v1.1.0-regressed.json"), suite)
+        good = mgr.deploy(load_firmware(ROOT / "examples/firmware/v1.1.1.json"), suite)
+        assert bad.action == "rolled_back", suite_file
+        assert good.action == "promoted", suite_file
