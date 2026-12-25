@@ -164,3 +164,37 @@ def test_api_demo_endpoint():
         "time_constant_s": 0.09, "noise_std": 0.01, "saturation": 10.0,
         "temperature_c": 42.0}}).json()
     assert custom["action"] == "rolled_back"
+
+
+# --- quality analytics: Cpk + SPC trends -----------------------------------
+def test_cpk_math_and_verdicts():
+    from hil_runner.core.analytics import capability_verdict, cpk
+    assert cpk(mean=10.0, sigma=0.1, lsl=9.0, usl=11.0) == pytest.approx(10/3, rel=1e-6)
+    assert cpk(mean=10.9, sigma=0.1, lsl=9.0, usl=11.0) == pytest.approx(1/3, rel=1e-6)
+    assert cpk(mean=10.0, sigma=0.0, lsl=9.0, usl=11.0) is None
+    assert capability_verdict(1.8) == "EXCELLENT"
+    assert capability_verdict(1.4) == "CAPABLE"
+    assert capability_verdict(0.9) == "NOT_CAPABLE"
+
+
+def test_repeatability_study_is_capable_and_restores_dut():
+    from hil_runner.core.analytics import repeatability_study
+    dut = SimulatedDAQ()
+    dut.load_firmware(bundle("v1.0.0"))
+    before = dict(dut._params)
+    study = repeatability_study(Runner(dut), load_suite(SUITE), repetitions=20)
+    assert study["worst_cpk"] > 1.33
+    assert study["overall_verdict"] in ("CAPABLE", "EXCELLENT")
+    assert dut._params == before  # population perturbation must not leak
+
+
+def test_trend_series_flags_regressed_run(tmp_path):
+    from hil_runner.core.analytics import trend_series
+    mgr = manager(tmp_path)
+    suite = load_suite(SUITE)
+    mgr.establish_baseline(load_firmware(ROOT / "examples/firmware/v1.0.0.json"), suite)
+    mgr.deploy(load_firmware(ROOT / "examples/firmware/v1.1.0-regressed.json"), suite)
+    trend = trend_series(mgr.store.all_runs(), "step_response_2v", "steady_state", 2.0)
+    values = [p["value"] for p in trend["points"]]
+    assert max(values) > 2.3 and min(values) < 2.05
+    assert any(p["drift_pct"] > 3 for p in trend["points"])

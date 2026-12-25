@@ -19,9 +19,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .core.analytics import repeatability_study, trend_series
 from .core.deployment import DeploymentManager
 from .core.loader import load_firmware, load_suite
 from .core.models import FirmwareBundle
+from .core.runner import Runner
 from .hardware.simulator import SimulatedDAQ
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -176,6 +178,27 @@ def rollback() -> dict:
 def reset() -> dict:
     store.reset()
     return {"status": "reset", "state": _state()}
+
+
+class RepeatabilityRequest(BaseModel):
+    repetitions: int = Field(default=30, ge=5, le=200)
+
+
+@app.post("/api/repeatability")
+def repeatability(req: RepeatabilityRequest) -> dict:
+    """Cpk process-capability study on the active firmware."""
+    if dut.current_version() == "unprovisioned":
+        raise HTTPException(409, "deploy a build first, then run the study")
+    return repeatability_study(Runner(dut), load_suite(SUITE_PATH), req.repetitions)
+
+
+@app.get("/api/trends")
+def trends(case_id: str = "step_response_2v", metric: str = "steady_state") -> dict:
+    """SPC trend of one metric across stored runs, with control limits."""
+    suite_obj = load_suite(SUITE_PATH)
+    baseline = store.get_baseline(suite_obj.name)
+    baseline_value = baseline[1].get(case_id, {}).get(metric) if baseline else None
+    return trend_series(store.all_runs(100), case_id, metric, baseline_value)
 
 
 @app.get("/api/runs")

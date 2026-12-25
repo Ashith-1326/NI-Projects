@@ -238,7 +238,7 @@ async function deployPreset(version) {
     const res = await post(`/api/deploy-preset/${version}`);
     await sleep(500);
     showOutcome(res, `Deploy ${version}`);
-    await refreshPanels();
+    await refreshPanels(); refreshTrend();
     $("#results-section").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
     verdict("bad", "!", "Something went wrong", err.message);
@@ -269,7 +269,7 @@ async function runDemo() {
       const res = await post(`/api/deploy-preset/${version}`);
       await sleep(650);
       showOutcome(res, `Demo · ${version}`);
-      await refreshPanels();
+      await refreshPanels(); refreshTrend();
       await sleep(1900);
     }
     verdict("good", "✓", "Demo complete — station is safe",
@@ -306,7 +306,7 @@ async function deployCustom() {
     const res = await post("/api/deploy", { version, params, notes: "custom build from dashboard" });
     await sleep(500);
     showOutcome(res, `Custom build ${version}`);
-    await refreshPanels();
+    await refreshPanels(); refreshTrend();
     $("#results-section").scrollIntoView({ behavior: "smooth" });
   } catch (err) {
     verdict("bad", "!", "Deploy failed", err.message);
@@ -314,6 +314,78 @@ async function deployCustom() {
   } finally {
     setBusy(false);
   }
+}
+
+
+/* ── Quality analytics: Cpk + SPC trend ──────────────────────────────── */
+async function runCpk() {
+  if (busy) return;
+  setBusy(true);
+  try {
+    await ensureBaseline();
+    toast("Running 30-unit repeatability study…");
+    const r = await post("/api/repeatability", { repetitions: 30 });
+    $("#cpk-summary").innerHTML =
+      `Worst-case Cpk <b>${r.worst_cpk?.toFixed(2) ?? "—"}</b> · ` +
+      `<span class="verdict-${r.overall_verdict}">${r.overall_verdict}</span> · ` +
+      `${r.repetitions} units · firmware ${r.firmware_version}`;
+    $("#cpk-table tbody").innerHTML = [...r.rows]
+      .sort((a, b) => (a.cpk ?? 99) - (b.cpk ?? 99))
+      .map((row) => `<tr><td>${row.case_id}<br><span class="muted">${row.metric}</span></td>
+        <td>${row.mean.toFixed(4)}</td><td>${row.sigma.toFixed(4)}</td>
+        <td><b>${row.cpk?.toFixed(2) ?? "∞"}</b></td>
+        <td class="verdict-${row.verdict}">${row.verdict}</td></tr>`).join("");
+    toast(`Cpk study complete — worst case ${r.worst_cpk?.toFixed(2)} (${r.overall_verdict})`, "good");
+  } catch (err) {
+    toast(err.message, "bad");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function refreshTrend() {
+  try {
+    const t = await api("/api/trends?case_id=step_response_2v&metric=steady_state");
+    const canvas = $("#trend-chart");
+    if (!t.points.length) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 520, h = 230;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    const vals = t.points.map((p) => p.value);
+    const base = t.baseline_value ?? vals[0];
+    const lo = Math.min(...vals, base * 0.97), hi = Math.max(...vals, base * 1.03);
+    const span = (hi - lo) || 1, pad = 34;
+    const X = (i) => pad + (t.points.length === 1 ? (w - pad * 2) / 2
+      : (i / (t.points.length - 1)) * (w - pad * 2));
+    const Y = (v) => h - 30 - ((v - lo) / span) * (h - 55);
+    // ±3% baseline band
+    ctx.fillStyle = "rgba(52,211,153,.10)";
+    ctx.fillRect(pad, Y(base * 1.03), w - pad * 2, Y(base * 0.97) - Y(base * 1.03));
+    ctx.strokeStyle = "rgba(52,211,153,.55)"; ctx.setLineDash([5, 5]);
+    ctx.beginPath(); ctx.moveTo(pad, Y(base)); ctx.lineTo(w - pad, Y(base)); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(147,167,196,.9)"; ctx.font = "10px ui-monospace, monospace";
+    ctx.fillText(`baseline ${base.toFixed(3)} V (±3% band)`, pad + 4, Y(base * 1.03) - 5);
+    // line + points
+    ctx.beginPath();
+    t.points.forEach((p, i) => (i ? ctx.lineTo(X(i), Y(p.value)) : ctx.moveTo(X(i), Y(p.value))));
+    ctx.strokeStyle = "#22d3ee"; ctx.lineWidth = 2; ctx.stroke();
+    t.points.forEach((p, i) => {
+      const bad = Math.abs(p.value - base) / base > 0.03;
+      ctx.beginPath(); ctx.arc(X(i), Y(p.value), 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = bad ? "#f87171" : "#34d399";
+      ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 9; ctx.fill(); ctx.shadowBlur = 0;
+      ctx.fillStyle = "rgba(232,241,252,.85)";
+      ctx.fillText(p.firmware_version, X(i) - 16, h - 12);
+      ctx.fillText(p.value.toFixed(2), X(i) - 12, Y(p.value) - 11);
+    });
+    const spikes = t.points.filter((p) => Math.abs(p.value - base) / base > 0.03);
+    $("#trend-caption").textContent = spikes.length
+      ? `⚠ ${spikes.map((p) => p.firmware_version).join(", ")} outside the ±3% baseline band — regression visible in SPC.`
+      : "All runs inside the ±3% baseline band — process stable.";
+  } catch { /* trend is best-effort */ }
 }
 
 /* ── Wiring ──────────────────────────────────────────────────────────── */
@@ -356,6 +428,7 @@ async function init() {
   $$("[data-preset]").forEach((b) =>
     b.addEventListener("click", () => deployPreset(b.dataset.preset)));
   $("#btn-custom").addEventListener("click", deployCustom);
+  $("#btn-cpk").addEventListener("click", runCpk);
   $("#btn-reset").addEventListener("click", async () => {
     if (busy) return;
     await post("/api/reset").catch(() => {});
@@ -379,7 +452,7 @@ async function init() {
     const health = await api("/api/health");
     $("#pill-api").innerHTML = `<i class="dot dot-live"></i>API live`;
     renderState(health);
-    refreshPanels();
+    refreshPanels(); refreshTrend();
     if (health.baseline_version) pipe("baseline", "done");
   } catch {
     $("#pill-api").innerHTML = `<i class="dot dot-dead"></i>API offline`;

@@ -60,6 +60,12 @@ class Store:
         row = self._conn.execute("SELECT payload FROM runs WHERE run_id=?", (run_id,)).fetchone()
         return json.loads(row["payload"]) if row else None
 
+    def all_runs(self, limit: int = 100) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT payload FROM runs ORDER BY started_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [json.loads(r["payload"]) for r in rows]
+
     def save_baseline(self, suite: str, version: str, payload: dict) -> None:
         self._conn.execute(
             "INSERT OR REPLACE INTO baselines VALUES (?,?,?,?)",

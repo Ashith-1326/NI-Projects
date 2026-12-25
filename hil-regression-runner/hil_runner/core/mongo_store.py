@@ -47,6 +47,9 @@ class MemoryStore:
     def get_run(self, run_id: str) -> dict | None:
         return self._runs.get(run_id)
 
+    def all_runs(self, limit: int = 100) -> list[dict]:
+        return [self._runs[r] for r in reversed(self._run_order[-limit:])]
+
     def save_baseline(self, suite: str, version: str, payload: dict) -> None:
         self._baselines[suite] = (version, payload)
 
@@ -114,6 +117,9 @@ class MongoStore:
 
     def get_run(self, run_id: str) -> dict | None:
         return self._db.runs.find_one({"run_id": run_id}, {"_id": 0})
+
+    def all_runs(self, limit: int = 100) -> list[dict]:
+        return list(self._db.runs.find({}, {"_id": 0}).sort("started_at", -1).limit(limit))
 
     def save_baseline(self, suite: str, version: str, payload: dict) -> None:
         self._db.baselines.replace_one(

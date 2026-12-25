@@ -210,3 +210,16 @@ footer b{color:var(--text)}
   .stats{grid-template-columns:1fr 1fr}
   .pipe-step{width:60px}.pipe-step span{font-size:.62rem}
 }
+
+/* ── analytics ── */
+.analytics-grid{display:grid;grid-template-columns:1.15fr .85fr;gap:16px}
+.analytics-panel{padding:20px;margin-top:0;max-height:none}
+.analytics-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+.analytics-head h3{font-size:1rem}
+.cpk-summary{font-size:.92rem;margin-bottom:10px}
+.cpk-summary b{font-size:1.5rem}
+#trend-chart{width:100%;background:rgba(5,8,15,.55);border:1px solid var(--border);border-radius:12px}
+.verdict-EXCELLENT,.verdict-CAPABLE{color:var(--green);font-weight:800}
+.verdict-MARGINAL{color:var(--amber);font-weight:800}
+.verdict-NOT_CAPABLE{color:var(--red);font-weight:800}
+@media (max-width:1020px){.analytics-grid{grid-template-columns:1fr}}

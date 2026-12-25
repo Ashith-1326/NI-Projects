@@ -22,13 +22,14 @@ class Runner:
         self.dut = dut
 
     def run_case(
-        self, suite_name: str, case: TestCase, baseline: dict[str, dict[str, float]] | None
+        self, suite_name: str, case: TestCase, baseline: dict[str, dict[str, float]] | None,
+        seed_offset: int = 0,
     ) -> CaseResult:
         start = time.monotonic()
         last_error: Exception | None = None
         for attempt in range(1, case.retries + 2):
             try:
-                samples = self.dut.run_stimulus(case, seed=_seed_for(suite_name, case.id, ""))
+                samples = self.dut.run_stimulus(case, seed=_seed_for(suite_name, case.id, "") + seed_offset)
                 if time.monotonic() - start > case.timeout_s:
                     raise TimeoutError(f"case exceeded timeout {case.timeout_s}s")
                 target = case.amplitude if case.stimulus in ("step", "dc", "ramp") else 0.0
@@ -54,7 +55,7 @@ class Runner:
 
     def run_suite(
         self, suite: TestSuite, baseline: dict[str, dict[str, float]] | None = None,
-        baseline_version: str | None = None,
+        baseline_version: str | None = None, seed_offset: int = 0,
     ) -> RunResult:
         result = RunResult(
             suite=suite.name, firmware_version=self.dut.current_version(),
@@ -62,7 +63,7 @@ class Runner:
         )
         try:
             for case in suite.cases:
-                result.cases.append(self.run_case(suite.name, case, baseline))
+                result.cases.append(self.run_case(suite.name, case, baseline, seed_offset=seed_offset))
         except SafetyTrip as trip:
             result.status = RunStatus.ABORTED_SAFETY
             result.cases.append(CaseResult(

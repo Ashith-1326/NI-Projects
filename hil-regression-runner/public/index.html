@@ -128,17 +128,41 @@
     <div class="cases" id="cases"></div>
   </section>
 
+  <!-- ══════════ ANALYTICS ══════════ -->
+  <section class="section" id="analytics-section">
+    <h2><span class="sec-num">03</span> Quality analytics</h2>
+    <p class="sec-sub">One passing run proves little. <b>Cpk</b> proves the process is capable
+      (≥1.33 capable, ≥1.67 excellent); the <b>SPC trend</b> proves it is stable over time —
+      and makes a regressed build visible at a glance.</p>
+    <div class="analytics-grid">
+      <div class="glass panel analytics-panel">
+        <div class="analytics-head">
+          <h3>Repeatability &amp; Cpk study</h3>
+          <button class="btn btn-primary btn-sm" id="btn-cpk">Run 30× study</button>
+        </div>
+        <div id="cpk-summary" class="cpk-summary muted">Deploy a build, then run the study — it simulates a DUT population across 30 units.</div>
+        <table class="tbl" id="cpk-table"><thead><tr><th>Case · metric</th><th>Mean</th><th>σ</th><th>Cpk</th><th>Verdict</th></tr></thead>
+        <tbody></tbody></table>
+      </div>
+      <div class="glass panel analytics-panel">
+        <div class="analytics-head"><h3>SPC trend · step_response_2v steady-state</h3></div>
+        <canvas id="trend-chart" height="230"></canvas>
+        <p class="wave-caption" id="trend-caption">Run the demo to populate the trend — watch v1.1.0 spike out of the band.</p>
+      </div>
+    </div>
+  </section>
+
   <!-- ══════════ HISTORY / AUDIT ══════════ -->
   <section class="section two-col">
     <div>
-      <h2><span class="sec-num">03</span> Run history</h2>
+      <h2><span class="sec-num">04</span> Run history</h2>
       <div class="glass panel"><table class="tbl" id="history">
         <thead><tr><th>Run</th><th>Firmware</th><th>Status</th><th>Cases</th></tr></thead>
         <tbody><tr><td colspan="4" class="muted">No runs yet</td></tr></tbody>
       </table></div>
     </div>
     <div>
-      <h2><span class="sec-num">04</span> Audit trail</h2>
+      <h2><span class="sec-num">05</span> Audit trail</h2>
       <div class="glass panel"><ol class="audit" id="audit">
         <li class="muted">Every deploy, promotion and rollback is recorded here.</li>
       </ol></div>
@@ -147,7 +171,7 @@
 
   <!-- ══════════ ARCHITECTURE ══════════ -->
   <section class="section" id="architecture">
-    <h2><span class="sec-num">05</span> How it works</h2>
+    <h2><span class="sec-num">06</span> How it works</h2>
     <div class="arch">
       <div class="arch-box glass"><b>Frontend</b><span>This dashboard — live verdicts, waveforms, custom-build lab</span></div><div class="arch-arrow">→</div>
       <div class="arch-box glass"><b>FastAPI backend</b><span>Deploy gate, regression detector, rollback state machine</span></div><div class="arch-arrow">→</div>
