@@ -219,6 +219,10 @@ Dockerfile, docker-compose.yml, .github/workflows/ci.yml, Makefile
 - [ ] Parallel multi-DUT execution (one runner per station slot)
 - [ ] TestStand sequence adapter + VeriStand channel mapping
 
+## Acknowledgements
+
+Dashboard design pass followed the [unslop](https://github.com/heydamir/unslop) method by Damir Sokolovsky (CC BY 4.0): audit the AI tells, set a direction, fix layer by layer.
+
 ## License
 
 MIT
