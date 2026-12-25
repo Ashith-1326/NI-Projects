@@ -1,0 +1,14 @@
+# One-click Render deploy: Render dashboard -> New -> Blueprint -> this repo.
+# Set MONGODB_URI (Atlas) in the dashboard; demo mode works without it.
+services:
+  - type: web
+    name: hil-regression-runner
+    runtime: docker
+    plan: free
+    rootDir: hil-regression-runner
+    healthCheckPath: /api/health
+    envVars:
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB
+        value: hil_runner

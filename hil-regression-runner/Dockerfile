@@ -9,5 +9,6 @@ USER hil
 # Set MONGODB_URI to use MongoDB; otherwise SQLite on the /data volume.
 ENV HIL_DB=/data/hil_runner.db
 EXPOSE 8000
-HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"
-CMD ["hil-runner", "serve", "--port", "8000"]
+HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import os,urllib.request; urllib.request.urlopen(f'http://localhost:{os.environ.get(\"PORT\",\"8000\")}/api/health')"
+# Render/Railway/Fly inject $PORT; default 8000 for local Docker.
+CMD ["sh", "-c", "hil-runner serve --host 0.0.0.0 --port ${PORT:-8000}"]
