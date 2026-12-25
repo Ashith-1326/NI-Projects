@@ -1,5 +1,7 @@
 # Hardware-in-the-Loop (HIL) Regression Runner with Auto-Rollback
 
+**▶ Live demo:** [https://hil-regression-runner.onrender.com/?demo=1](https://hil-regression-runner.onrender.com/?demo=1) — watch a regressed build get caught and auto-rolled-back. (Free tier: first load may take ~50s to wake.)
+
 A production-style test-automation system that deploys firmware/config builds to a
 Device Under Test (DUT), runs a hardware-in-the-loop regression suite against it,
 detects regressions **before** they ship, and **automatically rolls back** to the
