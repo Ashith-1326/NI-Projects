@@ -22,8 +22,9 @@ from .core.report import html_report, junit_xml
 from .core.runner import Runner
 from .core.store import Store
 from .hardware.simulator import SimulatedDAQ
+from .paths import find_root
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = find_root()
 
 
 def _manager(args) -> tuple[DeploymentManager, Store]:

@@ -27,8 +27,9 @@ from .core.loader import load_firmware, load_suite
 from .core.models import FirmwareBundle
 from .core.runner import Runner
 from .hardware.simulator import SimulatedDAQ
+from .paths import find_root
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = find_root()
 SUITE_PATH = os.environ.get("HIL_SUITE", str(ROOT / "examples/suites/motor_controller.json"))
 SUITES = {
     "motor_controller": ROOT / "examples/suites/motor_controller.json",
