@@ -3,220 +3,395 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HIL Regression Runner — Bad firmware never reaches the station</title>
-<meta name="description" content="Hardware-in-the-Loop regression gate with automatic rollback. Deploy a build, watch the HIL suite catch regressions, and see the station roll itself back to safety.">
-<link rel="stylesheet" href="/styles.css">
-<link rel="manifest" href="/manifest.webmanifest">
-<meta name="theme-color" content="#121518">
-<meta property="og:title" content="HIL Regression Runner — bad firmware never reaches the station">
-<meta property="og:description" content="Hardware-in-the-Loop regression gate with automatic rollback, Cpk analytics and SPC trends. Try the live demo.">
-<meta property="og:type" content="website">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><polyline points='5,55 30,55 42,20 58,82 68,55 95,55' fill='none' stroke='%233fb8cc' stroke-width='9' stroke-linejoin='round'/></svg>">
+<title>HIL Regression Runner — Test Station Console</title>
+<meta name="description" content="Hardware-in-the-loop regression gate with automatic rollback. Bad firmware never reaches the station.">
+<meta name="theme-color" content="#0b0f14">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0f14'/%3E%3Cpath d='M4 22h6l3-12 4 16 3-8h8' fill='none' stroke='%2334d399' stroke-width='2.4' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="nav">
-  <a class="brand" href="/">
-    <svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><polyline points="5,55 30,55 42,20 58,82 68,55 95,55" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/></svg>
-    <span>HIL&nbsp;Regression&nbsp;Runner</span>
-  </a>
-  <div class="nav-pills">
-    <span class="pill" id="pill-api"><i class="dot dot-wait"></i>API</span>
-    <span class="pill" id="pill-db">DB: —</span>
-    <span class="pill pill-fw">Active firmware <b id="pill-fw">—</b></span>
-    <a class="pill pill-link" href="/api/docs" target="_blank" rel="noopener">API docs</a>
-  </div>
-</header>
+<div class="shell">
 
-<main>
-  <!-- ══════════ HERO ══════════ -->
-  <section class="hero">
-    <div class="hero-copy">
-      <p class="eyebrow">Hardware-in-the-loop test automation</p>
-      <h1>Bad firmware never<br>reaches the station.</h1>
-      <p class="lede">Every build is deployed to the Device Under Test, run through a
-        6-case HIL regression suite, and compared against a golden baseline.
-        If it regresses, the station <b>rolls back</b> to the last-known-good
-        build and re-runs the suite to verify.</p>
-      <div class="cta-row">
-        <button class="btn btn-primary" id="btn-demo">Run the live demo</button>
-        <button class="btn btn-danger-ghost" id="btn-bad">Deploy the regressed build</button>
-      </div>
-      <div class="stats">
-        <div><b data-count="16">0</b><span>HIL cases · 3 suites</span></div>
-        <div><b><span data-count="21">0</span>%</b><span>gain drift caught</span></div>
-        <div><b>&lt;1s</b><span>detect + rollback</span></div>
-        <div><b data-count="33">0</b><span>automated tests</span></div>
-      </div>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="20" height="20"><path d="M3 23h6l3-13 4 17 3-9h10" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/></svg>
+      </span>
+      <span class="brand-text">
+        <strong>HIL Regression Runner</strong>
+        <small>Hardware-in-the-loop test station</small>
+      </span>
     </div>
+    <div class="topbar-center">
+      <span class="station-pill" id="station-pill" title="Station backend and connection">
+        <i class="dot dot-wait" id="station-dot"></i>
+        <span id="station-pill-text">Connecting to station…</span>
+      </span>
+    </div>
+    <div class="topbar-actions">
+      <span class="clock mono" id="clock" title="Station local time">--:--:--</span>
+      <a class="top-link" href="/api/docs" target="_blank" rel="noopener">API docs</a>
+      <a class="top-link" href="https://github.com/Ashith-1326/NI-Projects" target="_blank" rel="noopener">GitHub</a>
+      <button class="btn btn-primary btn-sm" id="btn-demo-top" type="button">Run demo</button>
+    </div>
+  </header>
 
-    <div class="console glass">
-      <div class="console-head">
-        <span class="console-title" id="station-title">Test station</span>
-        <span class="live"><i class="dot dot-live"></i>Live</span>
-      </div>
-      <div class="pipeline" id="pipeline">
-        <div class="pipe-step" data-step="baseline"><i>1</i><span>Golden<br>baseline</span></div>
-        <div class="pipe-line"></div>
-        <div class="pipe-step" data-step="deploy"><i>2</i><span>Deploy<br>candidate</span></div>
-        <div class="pipe-line"></div>
-        <div class="pipe-step" data-step="gate"><i>3</i><span>Regression<br>gate</span></div>
-        <div class="pipe-line"></div>
-        <div class="pipe-step" data-step="verdict"><i>4</i><span>Promote or<br>roll back</span></div>
-      </div>
-      <div class="verdict verdict-idle" id="verdict">
-        <div class="verdict-icon" id="verdict-icon">–</div>
+  <nav class="sidebar" aria-label="Console sections">
+    <div class="nav-group-label">Station</div>
+    <button class="nav-item active" data-view="overview" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>
+      Overview
+    </button>
+    <button class="nav-item" data-view="control" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h13"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18.5" cy="17" r="2"/></svg>
+      Control deck
+    </button>
+    <button class="nav-item" data-view="results" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l4-6 4 3 5-8 5 6"/><path d="M3 21h18"/></svg>
+      Results
+      <span class="nav-badge" id="nav-results-badge" hidden></span>
+    </button>
+    <button class="nav-item" data-view="analytics" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>
+      Analytics
+    </button>
+    <div class="nav-group-label">Records</div>
+    <button class="nav-item" data-view="history" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 3"/></svg>
+      Run history
+    </button>
+    <button class="nav-item" data-view="audit" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h6M9 16h6"/></svg>
+      Audit trail
+    </button>
+    <div class="sidebar-foot">
+      <div class="side-stat"><span>API</span><b id="side-api">—</b></div>
+      <div class="side-stat"><span>Database</span><b id="side-db">—</b></div>
+      <div class="side-stat"><span>Active firmware</span><b id="side-fw" class="mono">—</b></div>
+      <button class="btn btn-ghost btn-sm btn-block" id="btn-reset" type="button">Reset station</button>
+    </div>
+  </nav>
+
+  <main class="main" id="main">
+
+    <section class="view active" id="view-overview">
+      <div class="view-head">
         <div>
-          <div class="verdict-title" id="verdict-title">Station ready</div>
-          <div class="verdict-sub" id="verdict-sub">Run the demo, deploy a preset, or build your own firmware below.</div>
+          <h1>Station overview</h1>
+          <p class="view-sub" id="overview-sub">Regression gate status, deployment pipeline and live capture.</p>
+        </div>
+        <div class="view-actions">
+          <button class="btn btn-danger-ghost" id="btn-bad" type="button">Deploy regressed build</button>
+          <button class="btn btn-primary" id="btn-demo" type="button">Run live demo</button>
         </div>
       </div>
-      <div class="console-grid">
-        <div><span>Active firmware</span><b id="st-active">—</b></div>
-        <div><span>Last-known-good</span><b id="st-lkg">—</b></div>
-        <div><span>Golden baseline</span><b id="st-baseline">—</b></div>
-        <div><span>DUT temperature</span><b id="st-temp">—</b></div>
-      </div>
-      <canvas id="hero-wave" height="110"></canvas>
-      <p class="wave-caption" id="wave-caption">Captured DUT response will appear here</p>
-    </div>
-  </section>
 
-  <!-- ══════════ STATION ══════════ -->
-  <section class="section" id="station-section">
-    <h2>Station</h2>
-    <p class="sec-sub" id="station-sub">Backend and instrument status, reported by the station itself.</p>
-    <div class="console-grid station-grid">
-      <div><span>Backend</span><b id="st-backend">—</b></div>
-      <div><span>Connection</span><b id="st-connection">—</b></div>
-      <div><span>Instrument</span><b id="st-instrument">—</b></div>
-      <div><span>Flasher</span><b id="st-flasher">—</b></div>
-      <div><span>Webhook alerts</span><b id="st-webhook">—</b></div>
-      <div><span>Scheduled runs</span><b id="st-schedule">—</b></div>
-      <div><span>API auth</span><b id="st-auth">—</b></div>
-      <div><span>Database</span><b id="st-database">—</b></div>
-    </div>
-  </section>
-
-  <!-- ══════════ CONTROL DECK ══════════ -->
-  <section class="section">
-    <h2>Control deck</h2>
-    <p class="sec-sub">Deploy a preset build, or set your own parameters with the sliders and see whether the gate catches it.</p>
-    <div class="suite-picker" role="tablist" aria-label="Test suite">
-      <button class="suite-btn selected" data-suite="motor_controller">Motor controller · 6 cases</button>
-      <button class="suite-btn" data-suite="power_supply">Power supply · 5 cases</button>
-      <button class="suite-btn" data-suite="sensor_frontend">Sensor front-end · 5 cases</button>
-    </div>
-    <div class="deck">
-      <article class="fw-card glass">
-        <div class="fw-top"><span class="fw-ver">v1.0.0</span><span class="tag tag-green">Known-good</span></div>
-        <p>Production release. Establishes the golden baseline every future build is judged against.</p>
-        <ul class="fw-specs"><li>Gain 1.000</li><li>Offset 1 mV</li><li>τ 50 ms</li><li>Noise 2 mV</li></ul>
-        <button class="btn btn-block" data-preset="v1.0.0">Establish baseline</button>
-      </article>
-      <article class="fw-card glass fw-bad">
-        <div class="fw-top"><span class="fw-ver">v1.1.0</span><span class="tag tag-red">Regressed</span></div>
-        <p>Gain drift, offset error, a slower loop and five times the noise. This is the build the gate exists to stop.</p>
-        <ul class="fw-specs"><li>Gain <b class="bad">1.180</b></li><li>Offset <b class="bad">80 mV</b></li><li>τ <b class="bad">90 ms</b></li><li>Noise <b class="bad">10 mV</b></li></ul>
-        <button class="btn btn-block btn-danger" data-preset="v1.1.0">Deploy v1.1.0</button>
-      </article>
-      <article class="fw-card glass">
-        <div class="fw-top"><span class="fw-ver">v1.1.1</span><span class="tag tag-green">Fixed</span></div>
-        <p>Recalibrated gain and offset, faster loop, lower noise. Expected to pass and be promoted.</p>
-        <ul class="fw-specs"><li>Gain 1.005</li><li>Offset 2 mV</li><li>τ 48 ms</li><li>Noise 1.8 mV</li></ul>
-        <button class="btn btn-block btn-success" data-preset="v1.1.1">Deploy v1.1.1</button>
-      </article>
-
-      <article class="fw-card glass fw-custom">
-        <div class="fw-top"><span class="fw-ver">Custom build</span><span class="tag tag-cyan">Custom</span></div>
-        <label class="slider">Gain <output id="o-gain">1.000</output>
-          <input type="range" id="s-gain" min="0.80" max="1.30" step="0.005" value="1.0"></label>
-        <label class="slider">Offset <output id="o-offset">0 mV</output>
-          <input type="range" id="s-offset" min="-0.10" max="0.10" step="0.002" value="0"></label>
-        <label class="slider">Time constant τ <output id="o-tau">50 ms</output>
-          <input type="range" id="s-tau" min="0.02" max="0.12" step="0.002" value="0.05"></label>
-        <label class="slider">Noise <output id="o-noise">2.0 mV</output>
-          <input type="range" id="s-noise" min="0" max="0.02" step="0.0005" value="0.002"></label>
-        <div class="custom-row">
-          <input id="custom-ver" value="v2.0.0-custom" maxlength="40" aria-label="Version name">
-          <button class="btn btn-primary" id="btn-custom">Deploy custom</button>
+      <div class="kpi-strip" role="group" aria-label="Station key indicators">
+        <div class="kpi">
+          <span class="kpi-label">Active firmware</span>
+          <span class="kpi-value mono" id="kpi-active">—</span>
+          <span class="kpi-note" id="kpi-active-note">on the DUT now</span>
         </div>
-      </article>
-    </div>
-  </section>
-
-  <!-- ══════════ RESULTS ══════════ -->
-  <section class="section" id="results-section">
-    <h2>Regression results</h2>
-    <p class="sec-sub" id="results-sub">No run yet this session — the suite checks steady-state accuracy, settling, bandwidth, offset, noise floor and saturation headroom.</p>
-    <div class="cases" id="cases"></div>
-  </section>
-
-  <!-- ══════════ ANALYTICS ══════════ -->
-  <section class="section" id="analytics-section">
-    <h2>Quality analytics</h2>
-    <p class="sec-sub">A single passing run says little about the process. <b>Cpk</b> proves the process is capable
-      (≥1.33 capable, ≥1.67 excellent); the <b>SPC trend</b> proves it is stable over time —
-      A regressed build shows up as a point outside the band.</p>
-    <div class="analytics-grid">
-      <div class="glass panel analytics-panel">
-        <div class="analytics-head">
-          <h3>Repeatability &amp; Cpk study</h3>
-          <button class="btn btn-primary btn-sm" id="btn-cpk">Run 30-unit study</button>
+        <div class="kpi">
+          <span class="kpi-label">Last-known-good</span>
+          <span class="kpi-value mono" id="kpi-lkg">—</span>
+          <span class="kpi-note">rollback target</span>
         </div>
-        <div id="cpk-summary" class="cpk-summary muted">Deploy a build, then run the study — it simulates a DUT population across 30 units.</div>
-        <table class="tbl" id="cpk-table"><thead><tr><th>Case · metric</th><th>Mean</th><th>σ</th><th>Cpk</th><th>Verdict</th></tr></thead>
-        <tbody></tbody></table>
+        <div class="kpi">
+          <span class="kpi-label">Golden baseline</span>
+          <span class="kpi-value mono" id="kpi-baseline">—</span>
+          <span class="kpi-note">regression reference</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">DUT temperature</span>
+          <span class="kpi-value mono" id="kpi-temp">—</span>
+          <span class="kpi-note" id="kpi-temp-note">thermal interlock armed</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Last run</span>
+          <span class="kpi-value" id="kpi-lastrun">No runs</span>
+          <span class="kpi-note" id="kpi-lastrun-note">deploy a build to begin</span>
+        </div>
       </div>
-      <div class="glass panel analytics-panel">
-        <div class="analytics-head"><h3>SPC trend · first-case steady-state</h3></div>
-        <canvas id="trend-chart" height="230"></canvas>
-        <p class="wave-caption" id="trend-caption">Run the demo to populate the trend — watch v1.1.0 spike out of the band.</p>
+
+      <div class="grid-overview">
+        <div class="col-main">
+          <div class="panel pipeline-panel">
+            <div class="panel-head">
+              <h2>Deployment pipeline</h2>
+              <span class="panel-head-note mono" id="pipeline-suite">motor_controller</span>
+            </div>
+            <ol class="pipeline" id="pipeline">
+              <li class="pipe-step" data-step="baseline">
+                <span class="pipe-node"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg></span>
+                <span class="pipe-label">Golden baseline</span>
+                <span class="pipe-sub mono" data-pipe-sub="baseline">not established</span>
+              </li>
+              <li class="pipe-step" data-step="deploy">
+                <span class="pipe-node"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></svg></span>
+                <span class="pipe-label">Deploy candidate</span>
+                <span class="pipe-sub mono" data-pipe-sub="deploy">awaiting build</span>
+              </li>
+              <li class="pipe-step" data-step="gate">
+                <span class="pipe-node"><svg viewBox="0 0 24 24"><path d="M3 17l4-6 4 3 5-8 5 6"/><path d="M3 21h18"/></svg></span>
+                <span class="pipe-label">Regression gate</span>
+                <span class="pipe-sub mono" data-pipe-sub="gate">16 cases · 3 suites</span>
+              </li>
+              <li class="pipe-step" data-step="verdict">
+                <span class="pipe-node"><svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg></span>
+                <span class="pipe-label">Promote or roll back</span>
+                <span class="pipe-sub mono" data-pipe-sub="verdict">automatic</span>
+              </li>
+            </ol>
+            <div class="verdict verdict-idle" id="verdict" role="status">
+              <span class="verdict-icon" id="verdict-icon">–</span>
+              <div class="verdict-text">
+                <strong id="verdict-title">Station idle</strong>
+                <span id="verdict-sub">Run the demo, or deploy a build from the control deck. A regressed build is rolled back automatically and the rollback is re-verified.</span>
+              </div>
+              <span class="verdict-meta mono" id="verdict-meta"></span>
+            </div>
+          </div>
+
+          <div class="panel scope-panel">
+            <div class="panel-head">
+              <h2>Capture — <span id="scope-case" class="mono">no capture</span></h2>
+              <div class="scope-legend">
+                <span class="legend-item"><i class="swatch swatch-candidate"></i>Candidate</span>
+                <span class="legend-item"><i class="swatch swatch-baseline"></i>Baseline</span>
+                <span class="panel-head-note mono" id="scope-scale">— V/div</span>
+              </div>
+            </div>
+            <div class="scope-wrap">
+              <canvas id="scope" height="300" aria-label="Waveform capture"></canvas>
+              <div class="scope-readouts" id="scope-readouts">
+                <div><span>Vmax</span><b class="mono" id="ro-vmax">—</b></div>
+                <div><span>Vmin</span><b class="mono" id="ro-vmin">—</b></div>
+                <div><span>Vpp</span><b class="mono" id="ro-vpp">—</b></div>
+                <div><span>Steady-state</span><b class="mono" id="ro-steady">—</b></div>
+                <div><span>RMS</span><b class="mono" id="ro-rms">—</b></div>
+                <div><span>Drift vs baseline</span><b class="mono" id="ro-drift">—</b></div>
+              </div>
+            </div>
+            <p class="panel-foot" id="scope-caption">Idle preview. Deploy a build for a live DUT capture; select any result case to inspect it here.</p>
+          </div>
+        </div>
+
+        <div class="col-side">
+          <div class="panel station-panel">
+            <div class="panel-head">
+              <h2>Station</h2>
+              <span class="chip chip-neutral" id="station-conn-chip">—</span>
+            </div>
+            <p class="station-identity" id="station-identity">Connecting…</p>
+            <dl class="spec-list">
+              <div><dt>Backend</dt><dd id="st-backend">—</dd></div>
+              <div><dt>Instrument</dt><dd id="st-instrument">—</dd></div>
+              <div><dt>Flasher hook</dt><dd id="st-flasher">—</dd></div>
+              <div><dt>Webhook alerts</dt><dd id="st-webhook">—</dd></div>
+              <div><dt>Scheduled runs</dt><dd id="st-schedule">—</dd></div>
+              <div><dt>API auth</dt><dd id="st-auth">—</dd></div>
+              <div><dt>Database</dt><dd id="st-database">—</dd></div>
+            </dl>
+            <p class="panel-foot" id="station-note"></p>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Recent activity</h2>
+              <button class="link-btn" data-goto="audit" type="button">Audit trail</button>
+            </div>
+            <ul class="mini-audit" id="mini-audit">
+              <li class="empty-note">No activity yet.</li>
+            </ul>
+          </div>
+
+          <div class="panel gate-panel">
+            <div class="panel-head"><h2>Gate policy</h2></div>
+            <ul class="policy-list">
+              <li><b>Dual detection</b><span>Absolute spec limits and drift vs golden baseline, reported independently.</span></li>
+              <li><b>Warn before fail</b><span>Drift past 70% of budget raises a warning before it becomes a regression.</span></li>
+              <li><b>Verified rollback</b><span>Restoring last-known-good is followed by a full verification run.</span></li>
+              <li><b>Signed bundles</b><span>SHA-256 sealed firmware, optional HMAC signing; forged bundles are rejected and audited.</span></li>
+            </ul>
+          </div>
+        </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- ══════════ HISTORY / AUDIT ══════════ -->
-  <section class="section two-col">
-    <div>
-      <h2>Run history</h2>
-      <div class="glass panel"><table class="tbl" id="history">
-        <thead><tr><th>Run</th><th>Firmware</th><th>Status</th><th>Cases</th></tr></thead>
-        <tbody><tr><td colspan="4" class="muted">No runs yet</td></tr></tbody>
-      </table></div>
-    </div>
-    <div>
-      <h2>Audit trail</h2>
-      <div class="glass panel"><ol class="audit" id="audit">
-        <li class="muted">Every deploy, promotion and rollback is recorded here.</li>
-      </ol></div>
-    </div>
-  </section>
+    <section class="view" id="view-control">
+      <div class="view-head">
+        <div>
+          <h1>Control deck</h1>
+          <p class="view-sub">Select a suite, deploy a firmware build, and let the regression gate decide.</p>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Test suite</h2>
+          <span class="panel-head-note" id="suite-note">Baseline is established automatically when a suite has none.</span>
+        </div>
+        <div class="segmented" id="suite-picker" role="tablist" aria-label="Test suite"></div>
+        <p class="suite-desc" id="suite-desc"></p>
+      </div>
+      <div class="build-grid" id="build-grid">
+        <div class="panel skeleton-card" aria-hidden="true"></div>
+        <div class="panel skeleton-card" aria-hidden="true"></div>
+        <div class="panel skeleton-card" aria-hidden="true"></div>
+      </div>
+      <div class="panel custom-panel">
+        <div class="panel-head">
+          <h2>Custom build</h2>
+          <span class="chip chip-neutral">Your parameters</span>
+        </div>
+        <p class="panel-intro">Drive the DUT parameters yourself and deploy through the same gate. Push gain or offset far enough and watch the rollback fire.</p>
+        <div class="slider-grid">
+          <label class="slider-row">
+            <span class="slider-label">Gain</span>
+            <input type="range" id="s-gain" min="0.85" max="1.25" step="0.001" value="1.0">
+            <output class="mono" id="o-gain">1.000</output>
+          </label>
+          <label class="slider-row">
+            <span class="slider-label">Offset</span>
+            <input type="range" id="s-offset" min="-0.1" max="0.1" step="0.001" value="0.001">
+            <output class="mono" id="o-offset">1 mV</output>
+          </label>
+          <label class="slider-row">
+            <span class="slider-label">Time constant τ</span>
+            <input type="range" id="s-tau" min="0.02" max="0.12" step="0.001" value="0.05">
+            <output class="mono" id="o-tau">50 ms</output>
+          </label>
+          <label class="slider-row">
+            <span class="slider-label">Noise σ</span>
+            <input type="range" id="s-noise" min="0.0005" max="0.015" step="0.0001" value="0.002">
+            <output class="mono" id="o-noise">2.0 mV</output>
+          </label>
+        </div>
+        <div class="custom-actions">
+          <label class="field">
+            <span>Version name</span>
+            <input type="text" id="custom-ver" value="v2.0.0-custom" maxlength="40" spellcheck="false">
+          </label>
+          <button class="btn btn-primary" id="btn-custom" type="button">Deploy custom build</button>
+        </div>
+      </div>
+    </section>
 
-  <!-- ══════════ ARCHITECTURE ══════════ -->
-  <section class="section" id="architecture">
-    <h2>How it works</h2>
-    <div class="arch">
-      <div class="arch-box glass"><b>Frontend</b><span>This dashboard — verdicts, waveforms, custom-build controls</span></div><div class="arch-arrow">→</div>
-      <div class="arch-box glass"><b>FastAPI backend</b><span>Deploy gate, regression detector, rollback state machine</span></div><div class="arch-arrow">→</div>
-      <div class="arch-box glass"><b>Hardware Abstraction Layer</b><span>Simulator · NI-DAQmx · SCPI bench instrument · Modbus TCP PLC</span></div><div class="arch-arrow">→</div>
-      <div class="arch-box glass"><b>MongoDB</b><span>Runs, baselines, deployments &amp; append-only audit log</span></div>
-    </div>
-    <div class="principles">
-      <article class="glass"><h3>Dual regression detection</h3><p>A build can be <i>in spec</i> yet still be a regression. Every metric is checked against absolute limits <b>and</b> drift from the golden baseline, with a warning band before failure.</p></article>
-      <article class="glass"><h3>Deterministic by design</h3><p>Seeded stimulus means identical firmware reproduces identical captures. A failing build is a real regression, not measurement noise.</p></article>
-      <article class="glass"><h3>Rollback is verified</h3><p>After rolling back, the full suite re-runs to prove the station is healthy. Firmware bundles are SHA-256 sealed; safety interlocks abort on over-temperature.</p></article>
-    </div>
-    <p class="stack">Python · FastAPI · MongoDB Atlas · Vercel · Docker · GitHub Actions CI · NI-DAQmx · JUnit XML</p>
-  </section>
-</main>
+    <section class="view" id="view-results">
+      <div class="view-head">
+        <div>
+          <h1>Regression results</h1>
+          <p class="view-sub" id="results-sub">No run yet. Deploy a build and per-case measurements appear here.</p>
+        </div>
+        <div class="view-actions" id="results-summary" hidden>
+          <span class="chip chip-pass" id="res-pass-chip">— passed</span>
+          <span class="chip chip-fail" id="res-fail-chip">— failed</span>
+        </div>
+      </div>
+      <div class="panel table-panel">
+        <table class="data-table" id="results-table">
+          <thead>
+            <tr><th>Case</th><th>Verdict</th><th class="num">Measured</th>
+            <th class="num">Baseline</th><th>Drift vs baseline</th><th class="num">Duration</th><th></th></tr>
+          </thead>
+          <tbody id="results-body">
+            <tr><td colspan="7" class="empty-cell">No results yet — the gate has not run.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="case-grid" id="case-grid"></div>
+    </section>
 
-<footer>
-  <p>Built by <b>Ashith</b> — HIL Regression Runner with Auto-Rollback.
-     Station software: simulator, NI-DAQmx, SCPI and Modbus backends; physical validation is per-site.</p>
-  <button class="btn btn-ghost btn-sm" id="btn-reset">Reset station</button>
-</footer>
+    <section class="view" id="view-analytics">
+      <div class="view-head">
+        <div>
+          <h1>Quality analytics</h1>
+          <p class="view-sub">Process capability and statistical process control across stored runs.</p>
+        </div>
+        <div class="view-actions">
+          <button class="btn btn-primary" id="btn-cpk" type="button">Run Cpk study (30 units)</button>
+        </div>
+      </div>
+      <div class="grid-analytics">
+        <div class="panel table-panel">
+          <div class="panel-head">
+            <h2>Repeatability &amp; Cpk</h2>
+            <span class="panel-head-note" id="cpk-summary">Not run yet this session.</span>
+          </div>
+          <table class="data-table" id="cpk-table">
+            <thead>
+              <tr><th>Case / metric</th><th class="num">LSL</th><th class="num">Mean</th>
+              <th class="num">σ</th><th class="num">USL</th><th class="num">Cpk</th><th>Capability</th></tr>
+            </thead>
+            <tbody id="cpk-body">
+              <tr><td colspan="7" class="empty-cell">Run the study to measure DUT population + station variation against spec limits.</td></tr>
+            </tbody>
+          </table>
+          <p class="panel-foot">Cpk ≥ 1.67 excellent · ≥ 1.33 capable · ≥ 1.00 marginal · below 1.00 not capable.</p>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>SPC trend</h2>
+            <span class="panel-head-note mono" id="trend-meta">steady_state · first case</span>
+          </div>
+          <canvas id="trend-chart" height="280" aria-label="SPC trend chart"></canvas>
+          <p class="panel-foot" id="trend-caption">Trend appears after runs are stored. Dashed lines are ±3σ control limits; the band is ±3% of baseline.</p>
+        </div>
+      </div>
+    </section>
 
-<div class="toasts" id="toasts" aria-live="polite"></div>
-<script src="/app.js"></script>
+    <section class="view" id="view-history">
+      <div class="view-head">
+        <div>
+          <h1>Run history</h1>
+          <p class="view-sub">Every suite execution stored by the station. Select a run to inspect its cases.</p>
+        </div>
+      </div>
+      <div class="grid-history">
+        <div class="panel table-panel">
+          <div class="panel-head"><h2>Runs</h2><span class="panel-head-note" id="history-count"></span></div>
+          <table class="data-table" id="history-table">
+            <thead><tr><th>Run</th><th>Firmware</th><th>Suite</th><th>Status</th><th class="num">Cases</th><th>When</th></tr></thead>
+            <tbody id="history-body">
+              <tr><td colspan="6" class="empty-cell">No runs stored yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="panel table-panel">
+          <div class="panel-head"><h2>Deployments</h2></div>
+          <table class="data-table" id="deployments-table">
+            <thead><tr><th>Version</th><th>Action</th><th>When</th></tr></thead>
+            <tbody id="deployments-body">
+              <tr><td colspan="3" class="empty-cell">No deployments yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-audit">
+      <div class="view-head">
+        <div>
+          <h1>Audit trail</h1>
+          <p class="view-sub">Record of baselines, deployments, promotions, rollbacks and alerts.</p>
+        </div>
+      </div>
+      <div class="panel">
+        <ol class="audit-timeline" id="audit-timeline">
+          <li class="empty-note">Every deploy, promotion and rollback is recorded here.</li>
+        </ol>
+      </div>
+    </section>
+
+    <footer class="main-foot">
+      <span>HIL Regression Runner · FastAPI station service · SCPI / Modbus TCP / NI-DAQmx backends</span>
+      <span class="mono" id="foot-version"></span>
+    </footer>
+  </main>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
 </body>
 </html>
