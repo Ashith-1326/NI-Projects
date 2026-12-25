@@ -6,6 +6,11 @@
 <title>HIL Regression Runner — Bad firmware never reaches the station</title>
 <meta name="description" content="Hardware-in-the-Loop regression gate with automatic rollback. Deploy a build, watch the HIL suite catch regressions, and see the station roll itself back to safety.">
 <link rel="stylesheet" href="/styles.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#05080f">
+<meta property="og:title" content="HIL Regression Runner — bad firmware never reaches the station">
+<meta property="og:description" content="Hardware-in-the-Loop regression gate with automatic rollback, Cpk analytics and SPC trends. Try the live demo.">
+<meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><polyline points='5,55 30,55 42,20 58,82 68,55 95,55' fill='none' stroke='%2322d3ee' stroke-width='9' stroke-linejoin='round'/></svg>">
 </head>
 <body>
@@ -40,10 +45,10 @@
         <button class="btn btn-danger-ghost" id="btn-bad">Deploy the regressed build</button>
       </div>
       <div class="stats">
-        <div><b data-count="6">0</b><span>HIL test cases</span></div>
+        <div><b data-count="16">0</b><span>HIL cases · 3 suites</span></div>
         <div><b><span data-count="21">0</span>%</b><span>gain drift caught</span></div>
         <div><b>&lt;1s</b><span>detect + rollback</span></div>
-        <div><b data-count="13">0</b><span>automated tests</span></div>
+        <div><b data-count="18">0</b><span>automated tests</span></div>
       </div>
     </div>
 

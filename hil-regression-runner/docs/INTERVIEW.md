@@ -13,10 +13,13 @@
 - Designed a hardware abstraction layer with a physics-based DUT simulator
   (gain/offset/time-constant/saturation/thermal drift) and an NI-DAQmx backend
   for PXI/cDAQ hardware, so the same suite runs in CI and on a real test station.
+- Added quality analytics used in production test: 30-unit repeatability /
+  Cpk process-capability study (worst-case Cpk 2.17) and SPC trend charts
+  with baseline bands, across three DUT suites (motor, power, sensor).
 - Shipped as a full-stack product: live dashboard frontend, FastAPI backend,
   MongoDB Atlas persistence, deployed on Vercel (serverless) with Docker +
   GitHub Actions CI, JUnit XML for CI gates, HTML reports with signal captures,
-  SQLite run/deployment/audit persistence, 13 automated tests.
+  SQLite run/deployment/audit persistence, 18 automated tests.
 
 ## 30-second pitch
 
@@ -81,4 +84,4 @@ boundary of the current work is.
 
 - That it has run on physical NI hardware (adapter is ready; say exactly that).
 - Metrics you didn't measure. The numbers in the demo (6 cases, 21% drift,
-  13 tests) are real and reproducible — use those.
+  18 tests) are real and reproducible — use those.

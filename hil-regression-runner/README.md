@@ -10,6 +10,10 @@ Built for the NI / Emerson test & measurement world: it mirrors how NI TestStand
 VeriStand + DAQmx stations work, with a hardware abstraction layer so the exact same
 runner works on a laptop simulator today and a real NI PXI/cDAQ station tomorrow.
 
+![Real HIL capture: known-good vs regressed firmware](docs/assets/demo.svg)
+
+![Architecture](docs/assets/architecture.svg)
+
 ## The 60-second demo
 
 ```bash
@@ -64,6 +68,9 @@ docker compose up --build     # full stack + MongoDB → http://localhost:8000
 | "It worked on my bench" | Hardware Abstraction Layer: simulator, NI-DAQmx, and future VeriStand/PXI backends share one interface |
 | CI can't read the results | JUnit XML output + exit codes (`0` promoted, `2` rolled back) for Jenkins / GitHub Actions / Azure DevOps |
 | No traceability | MongoDB (Atlas) / SQLite / in-memory stores behind one interface; append-only audit log |
+| "It passed once" proves nothing | **Cpk repeatability study** (30-unit population, worst-case Cpk 2.17) + **SPC trend charts** with baseline bands |
+| One DUT type only | Three suites out of the box: motor controller, power supply, sensor front-end — selectable in the dashboard |
+| Forged firmware could flash | Optional **HMAC-signed bundles**; unsigned/forged builds are rejected and audited |
 
 ## Architecture
 
@@ -184,7 +191,7 @@ public/                # dashboard frontend (HTML/CSS/JS, no build step)
 api/index.py           # Vercel serverless entry point
 vercel.json            # /api/* → FastAPI function, public/ → CDN
 examples/              # motor-controller suite + good / regressed / fixed firmware
-tests/                 # 13 tests: metrics, safety, checksum, rollback E2E, API-facing flows
+tests/                 # 18 tests: metrics, safety, checksum, rollback E2E, API-facing flows
 Dockerfile, docker-compose.yml, .github/workflows/ci.yml, Makefile
 ```
 
@@ -203,11 +210,12 @@ Dockerfile, docker-compose.yml, .github/workflows/ci.yml, Makefile
 
 ## Roadmap
 
+- [x] Trend charts across runs (SPC-style, with baseline bands)
+- [x] Signed firmware bundles (HMAC-SHA256; asymmetric signatures next)
+- [x] Cpk repeatability / process-capability analytics
 - [ ] Validate NI-DAQmx backend on physical PXI/cDAQ hardware
 - [ ] Parallel multi-DUT execution (one runner per station slot)
-- [ ] Trend charts across runs (drift-over-time / SPC-style control limits)
 - [ ] TestStand sequence adapter + VeriStand channel mapping
-- [ ] Signed firmware bundles (asymmetric signatures beyond SHA-256 checksums)
 
 ## License
 
