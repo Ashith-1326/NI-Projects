@@ -1,21 +1,26 @@
-"""FastAPI backend — local, Docker and Vercel serverless from one codebase.
+"""FastAPI backend — station PC, Docker and Vercel serverless from one codebase.
 
 Database selection (first match wins):
   MONGODB_URI set   -> MongoDB Atlas (persistent, production)
   HIL_DB set        -> SQLite file (local station)
   neither           -> in-memory demo store (live link works instantly)
 
+Station selection: station.json / HIL_BACKEND chooses the DUT backend
+(simulator | ni-daqmx | scpi | modbus) plus flasher hook, webhook alerts
+and scheduled runs — see hil_runner/station.py and docs/REAL_WORLD.md.
+Mutating endpoints require X-API-Key when HIL_API_KEY is set.
+
 Frontend: public/ is served by Vercel's CDN in production and by this app
 locally, so `hil-runner serve` gives the full product on one port.
 """
 from __future__ import annotations
 
+import hmac
 import os
 import time
 import uuid
-from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -26,8 +31,8 @@ from .core.deployment import DeploymentManager
 from .core.loader import load_firmware, load_suite
 from .core.models import FirmwareBundle
 from .core.runner import Runner
-from .hardware.simulator import SimulatedDAQ
 from .paths import find_root
+from .station import build_dut, build_flasher, build_notifier, load_station_config, station_status
 
 ROOT = find_root()
 SUITE_PATH = os.environ.get("HIL_SUITE", str(ROOT / "examples/suites/motor_controller.json"))
@@ -64,8 +69,24 @@ def _make_store():
 
 
 store = _make_store()
-dut = SimulatedDAQ()
-manager = DeploymentManager(dut, store)  # state in DB: serverless-safe
+station_config = load_station_config()
+dut = build_dut(station_config)
+manager = DeploymentManager(
+    dut, store,  # state in DB: serverless-safe
+    flasher=build_flasher(station_config),
+    notifier=build_notifier(station_config, audit=store.audit),
+)
+
+# Scheduled regression runs against active firmware (station PCs; off by
+# default, HIL_SCHEDULE_MINUTES to enable).
+scheduler = None
+if station_config.get("schedule_minutes"):
+    from .core.scheduler import ScheduledRunner
+    scheduler = ScheduledRunner(
+        manager, lambda: load_suite(SUITE_PATH),
+        interval_s=float(station_config["schedule_minutes"]) * 60,
+        notifier=manager.notifier,
+    ).start()
 
 app = FastAPI(title="HIL Regression Runner", version=__version__,
               docs_url="/api/docs", openapi_url="/api/openapi.json",
@@ -89,6 +110,19 @@ async def security_and_tracing(request: Request, call_next):
 
 
 SIGNING_KEY = os.environ.get("HIL_SIGNING_KEY") or None
+API_KEY = os.environ.get("HIL_API_KEY") or None
+
+
+def require_api_key(request: Request) -> None:
+    """Mutating endpoints require X-API-Key when HIL_API_KEY is configured."""
+    if API_KEY is None:
+        return
+    supplied = request.headers.get("x-api-key", "")
+    if not hmac.compare_digest(supplied, API_KEY):
+        raise HTTPException(401, "missing or invalid X-API-Key header")
+
+
+AUTH = [Depends(require_api_key)]
 
 
 def _seal(bundle: FirmwareBundle) -> FirmwareBundle:
@@ -111,6 +145,8 @@ def _state() -> dict:
         "baseline_version": baseline[0] if baseline else None,
         "database": getattr(store, "backend", "unknown"),
         "dut": dut.health(),
+        "station": station_status(station_config, dut,
+                                  auth_required=API_KEY is not None),
         "runs": len(store.history(100)),
         "deployments": len(store.deployments(100)),
     }
@@ -131,7 +167,10 @@ def _outcome(outcome) -> dict:
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"status": "ok", "version": __version__, **_state()}
+    state = _state()
+    connection = state["station"]["connection"]
+    status = "ok" if connection in ("connected", "simulated") else "degraded"
+    return {"status": status, "version": __version__, **state}
 
 
 @app.get("/api/state")
@@ -164,7 +203,7 @@ def presets() -> dict:
     return {v: load_firmware(p).to_dict() for v, p in PRESETS.items()}
 
 
-@app.post("/api/baseline")
+@app.post("/api/baseline", dependencies=AUTH)
 def baseline(req: DeployRequest) -> dict:
     bundle = _seal(FirmwareBundle(req.version, req.params, req.notes))
     try:
@@ -174,7 +213,7 @@ def baseline(req: DeployRequest) -> dict:
     return {"run": run.to_dict(), "state": _state()}
 
 
-@app.post("/api/deploy")
+@app.post("/api/deploy", dependencies=AUTH)
 def deploy(req: DeployRequest) -> dict:
     """Deploy a candidate build; auto-rolls back on any regression."""
     bundle = _seal(FirmwareBundle(req.version, req.params, req.notes))
@@ -184,7 +223,7 @@ def deploy(req: DeployRequest) -> dict:
         raise HTTPException(409, str(exc)) from exc
 
 
-@app.post("/api/deploy-preset/{version}")
+@app.post("/api/deploy-preset/{version}", dependencies=AUTH)
 def deploy_preset(version: str, suite: str | None = None) -> dict:
     if version not in PRESETS:
         raise HTTPException(404, f"unknown preset {version}")
@@ -200,7 +239,7 @@ def deploy_preset(version: str, suite: str | None = None) -> dict:
         raise HTTPException(409, str(exc)) from exc
 
 
-@app.post("/api/demo")
+@app.post("/api/demo", dependencies=AUTH)
 def demo() -> dict:
     """The full story in one call: baseline -> regressed -> rollback -> fixed."""
     store.reset()
@@ -216,7 +255,7 @@ def demo() -> dict:
             "audit": store.audit_log(20), "history": store.history(20)}
 
 
-@app.post("/api/rollback")
+@app.post("/api/rollback", dependencies=AUTH)
 def rollback() -> dict:
     try:
         return _outcome(manager.manual_rollback(load_suite(SUITE_PATH)))
@@ -224,7 +263,7 @@ def rollback() -> dict:
         raise HTTPException(409, str(exc)) from exc
 
 
-@app.post("/api/reset")
+@app.post("/api/reset", dependencies=AUTH)
 def reset() -> dict:
     store.reset()
     return {"status": "reset", "state": _state()}
@@ -235,7 +274,7 @@ class RepeatabilityRequest(BaseModel):
     suite: str | None = None
 
 
-@app.post("/api/repeatability")
+@app.post("/api/repeatability", dependencies=AUTH)
 def repeatability(req: RepeatabilityRequest) -> dict:
     """Cpk process-capability study on the active firmware."""
     if dut.current_version() == "unprovisioned":

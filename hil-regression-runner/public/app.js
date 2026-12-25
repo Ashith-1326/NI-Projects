@@ -7,12 +7,19 @@ let lastRun = null;
 let currentSuite = "motor_controller";
 
 /* ── API ─────────────────────────────────────────────────────────────── */
-async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+async function api(path, options = {}, retried = false) {
+  const headers = { "Content-Type": "application/json" };
+  const key = localStorage.getItem("hil_api_key");
+  if (key) headers["X-API-Key"] = key;
+  const res = await fetch(path, { headers, ...options });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !retried) {
+    const entered = prompt("This station requires an API key for changes:");
+    if (entered) {
+      localStorage.setItem("hil_api_key", entered.trim());
+      return api(path, options, true);
+    }
+  }
   if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
   return data;
 }
@@ -66,6 +73,30 @@ function renderState(state) {
   db.title = state.database === "mongodb"
     ? "Persistent storage on MongoDB Atlas"
     : "In-memory demo store — set MONGODB_URI for persistent MongoDB Atlas storage";
+  renderStation(state);
+}
+
+function renderStation(state) {
+  const st = state.station;
+  if (!st) return;
+  const backendLabel = {
+    simulator: "Simulator", "ni-daqmx": "NI-DAQmx", scpi: "SCPI instrument",
+    modbus: "Modbus TCP",
+  }[st.backend] || st.backend;
+  $("#station-title").textContent =
+    `Test station · ${backendLabel}${st.simulated ? " (simulated DUT)" : ""}`;
+  $("#st-backend").textContent = backendLabel;
+  $("#st-connection").textContent = st.connection;
+  $("#st-instrument").textContent = st.identity || "—";
+  $("#st-flasher").textContent = st.flasher_configured ? "Configured" : "Not configured";
+  $("#st-webhook").textContent = st.webhook_configured ? "Configured" : "Not configured";
+  $("#st-schedule").textContent = st.schedule_minutes
+    ? `Every ${st.schedule_minutes} min` : "Off";
+  $("#st-auth").textContent = st.auth_required ? "API key required" : "Open (no key set)";
+  $("#st-database").textContent = state.database || "—";
+  $("#station-sub").textContent = st.simulated
+    ? "Simulated DUT — physics model, no hardware attached. Point station.json at a real instrument to run this station for real."
+    : `${st.name} · ${st.identity}${st.host ? ` · ${st.host}:${st.port}` : ""}`;
 }
 
 /* ── Waveforms ───────────────────────────────────────────────────────── */

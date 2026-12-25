@@ -6,6 +6,9 @@ Examples:
                       --firmware examples/firmware/v1.0.0.json
   hil-runner deploy   --suite examples/suites/motor_controller.json \
                       --firmware examples/firmware/v1.1.0-regressed.json
+  hil-runner --station station.json deploy --suite ... --firmware ...
+  hil-runner --backend scpi --instrument-host 192.168.1.50 deploy ...
+  hil-runner sim-instrument --protocol scpi --port 5025
   hil-runner history
   hil-runner serve --port 8000
 """
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -21,20 +25,35 @@ from .core.loader import load_firmware, load_suite
 from .core.report import html_report, junit_xml
 from .core.runner import Runner
 from .core.store import Store
-from .hardware.simulator import SimulatedDAQ
 from .paths import find_root
+from .station import build_dut, build_flasher, build_notifier, load_station_config
 
 ROOT = find_root()
 
 
+def _station_config(args) -> dict:
+    config = load_station_config(getattr(args, "station", None))
+    if getattr(args, "backend", None):
+        config["backend"] = args.backend
+    host = getattr(args, "instrument_host", None)
+    port = getattr(args, "instrument_port", None)
+    if host:
+        config["scpi"]["host"] = config["modbus"]["host"] = host
+    if port:
+        config["scpi"]["port"] = config["modbus"]["port"] = port
+    return config
+
+
 def _manager(args) -> tuple[DeploymentManager, Store]:
     store = Store(args.db)
-    if getattr(args, "backend", "simulator") == "ni-daqmx":
-        from .hardware.ni_daqmx import NIDAQmxDevice
-        dut = NIDAQmxDevice()
-    else:
-        dut = SimulatedDAQ()
-    return DeploymentManager(dut, store, args.state), store
+    config = _station_config(args)
+    dut = build_dut(config)
+    manager = DeploymentManager(
+        dut, store, args.state,
+        flasher=build_flasher(config),
+        notifier=build_notifier(config, audit=store.audit),
+    )
+    return manager, store
 
 
 def _print_run(run) -> None:
@@ -131,7 +150,17 @@ def cmd_history(args) -> int:
     return 0
 
 
+def cmd_sim_instrument(args) -> int:
+    from .hardware.sim_instrument import serve_sim_instrument
+    return serve_sim_instrument(args.protocol, host=args.host, port=args.port)
+
+
 def cmd_serve(args) -> int:
+    # The API process reads station config from env/file at import time.
+    if getattr(args, "station", None):
+        os.environ["HIL_STATION_CONFIG"] = str(Path(args.station).resolve())
+    if getattr(args, "backend", None):
+        os.environ["HIL_BACKEND"] = args.backend
     try:
         import uvicorn
     except ImportError:
@@ -145,7 +174,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="hil-runner", description=__doc__)
     parser.add_argument("--db", default="hil_runner.db")
     parser.add_argument("--state", default="hil_state.json")
-    parser.add_argument("--backend", choices=["simulator", "ni-daqmx"], default="simulator")
+    parser.add_argument("--backend",
+                        choices=["simulator", "ni-daqmx", "scpi", "modbus"],
+                        default=None,
+                        help="DUT backend (default: station.json / HIL_BACKEND / simulator)")
+    parser.add_argument("--station", help="path to station.json")
+    parser.add_argument("--instrument-host", help="SCPI/Modbus instrument host")
+    parser.add_argument("--instrument-port", type=int, help="SCPI/Modbus instrument port")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("demo", help="baseline -> regressed deploy -> auto-rollback -> fixed deploy")
@@ -167,6 +202,13 @@ def main(argv: list[str] | None = None) -> int:
         p.set_defaults(fn=fn)
 
     sub.add_parser("history", help="show runs + deployments").set_defaults(fn=cmd_history)
+    p = sub.add_parser("sim-instrument",
+                       help="run a simulated SCPI/Modbus instrument server (real protocols)")
+    p.add_argument("--protocol", choices=["scpi", "modbus"], required=True)
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int, default=None,
+                   help="default 5025 (scpi) / 502 (modbus)")
+    p.set_defaults(fn=cmd_sim_instrument)
     p = sub.add_parser("serve", help="start the REST API + dashboard")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8000)

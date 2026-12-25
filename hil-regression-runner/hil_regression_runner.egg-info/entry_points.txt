@@ -1,0 +1,2 @@
+[console_scripts]
+hil-runner = hil_runner.cli:main

@@ -49,6 +49,9 @@ class SimulatedDAQ:
     def health(self) -> dict:
         return {
             "backend": "simulated-daq",
+            "connection": "simulated",
+            "simulated": True,
+            "identity": "Simulated DUT (physics model, no hardware attached)",
             "firmware": self._version,
             "temperature_c": self._params["temperature_c"],
             "params": dict(self._params),

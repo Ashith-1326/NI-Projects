@@ -45,13 +45,13 @@
         <div><b data-count="16">0</b><span>HIL cases · 3 suites</span></div>
         <div><b><span data-count="21">0</span>%</b><span>gain drift caught</span></div>
         <div><b>&lt;1s</b><span>detect + rollback</span></div>
-        <div><b data-count="18">0</b><span>automated tests</span></div>
+        <div><b data-count="33">0</b><span>automated tests</span></div>
       </div>
     </div>
 
     <div class="console glass">
       <div class="console-head">
-        <span class="console-title">Test station · PXI / cDAQ (simulated DUT)</span>
+        <span class="console-title" id="station-title">Test station</span>
         <span class="live"><i class="dot dot-live"></i>Live</span>
       </div>
       <div class="pipeline" id="pipeline">
@@ -78,6 +78,22 @@
       </div>
       <canvas id="hero-wave" height="110"></canvas>
       <p class="wave-caption" id="wave-caption">Captured DUT response will appear here</p>
+    </div>
+  </section>
+
+  <!-- ══════════ STATION ══════════ -->
+  <section class="section" id="station-section">
+    <h2>Station</h2>
+    <p class="sec-sub" id="station-sub">Backend and instrument status, reported by the station itself.</p>
+    <div class="console-grid station-grid">
+      <div><span>Backend</span><b id="st-backend">—</b></div>
+      <div><span>Connection</span><b id="st-connection">—</b></div>
+      <div><span>Instrument</span><b id="st-instrument">—</b></div>
+      <div><span>Flasher</span><b id="st-flasher">—</b></div>
+      <div><span>Webhook alerts</span><b id="st-webhook">—</b></div>
+      <div><span>Scheduled runs</span><b id="st-schedule">—</b></div>
+      <div><span>API auth</span><b id="st-auth">—</b></div>
+      <div><span>Database</span><b id="st-database">—</b></div>
     </div>
   </section>
 
@@ -182,7 +198,7 @@
     <div class="arch">
       <div class="arch-box glass"><b>Frontend</b><span>This dashboard — verdicts, waveforms, custom-build controls</span></div><div class="arch-arrow">→</div>
       <div class="arch-box glass"><b>FastAPI backend</b><span>Deploy gate, regression detector, rollback state machine</span></div><div class="arch-arrow">→</div>
-      <div class="arch-box glass"><b>Hardware Abstraction Layer</b><span>Physics DUT simulator today · NI-DAQmx (PXI/cDAQ) backend ready</span></div><div class="arch-arrow">→</div>
+      <div class="arch-box glass"><b>Hardware Abstraction Layer</b><span>Simulator · NI-DAQmx · SCPI bench instrument · Modbus TCP PLC</span></div><div class="arch-arrow">→</div>
       <div class="arch-box glass"><b>MongoDB</b><span>Runs, baselines, deployments &amp; append-only audit log</span></div>
     </div>
     <div class="principles">
@@ -196,7 +212,7 @@
 
 <footer>
   <p>Built by <b>Ashith</b> — HIL Regression Runner with Auto-Rollback.
-     Simulator + NI-DAQmx adapter; physical-hardware validation is the next step.</p>
+     Station software: simulator, NI-DAQmx, SCPI and Modbus backends; physical validation is per-site.</p>
   <button class="btn btn-ghost btn-sm" id="btn-reset">Reset station</button>
 </footer>
 

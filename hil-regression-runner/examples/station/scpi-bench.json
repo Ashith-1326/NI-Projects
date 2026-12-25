@@ -1,0 +1,17 @@
+{
+  "station_name": "Bench 3 — SCPI supply + DUT",
+  "backend": "scpi",
+  "scpi": {
+    "host": "192.168.1.50",
+    "port": 5025,
+    "timeout_s": 5.0,
+    "send_params": true,
+    "max_voltage": 10.0
+  },
+  "flasher": {
+    "command": "openocd -f board/stm32f4discovery.cfg -c \"program {file} verify reset exit\"",
+    "timeout_s": 120
+  },
+  "webhook_url": "",
+  "schedule_minutes": 0
+}

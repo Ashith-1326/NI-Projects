@@ -2,15 +2,19 @@
 
 **▶ Live demo:** [https://hil-regression-runner.onrender.com/?demo=1](https://hil-regression-runner.onrender.com/?demo=1) — watch a regressed build get caught and auto-rolled-back. (Free tier: first load may take ~50s to wake.)
 
-A production-style test-automation system that deploys firmware/config builds to a
-Device Under Test (DUT), runs a hardware-in-the-loop regression suite against it,
-detects regressions **before** they ship, and **automatically rolls back** to the
-last-known-good build — then re-verifies the rollback and records the whole incident
-in an audit log.
+Station software that gates firmware/config deployments to a Device Under
+Test (DUT): every candidate build is flashed, run through a
+hardware-in-the-loop regression suite against a golden baseline, and either
+**promoted** to last-known-good or **automatically rolled back** — with the
+rollback re-verified and the whole incident recorded in an audit log.
 
-Built for the NI / Emerson test & measurement world: it mirrors how NI TestStand /
-VeriStand + DAQmx stations work, with a hardware abstraction layer so the exact same
-runner works on a laptop simulator today and a real NI PXI/cDAQ station tomorrow.
+Built for the NI / Emerson test & measurement world. One runner, four DUT
+backends selected per station (`station.json`): physics simulator for CI,
+**NI-DAQmx** for PXI/cDAQ, **SCPI-over-TCP** for Keysight/Tektronix/Rigol
+bench instruments, and **Modbus TCP** for Emerson/industrial PLCs — plus an
+external flasher hook (OpenOCD / STM32CubeProgrammer / J-Link), API-key
+auth, webhook alerts and scheduled regression runs. Deployment guide for a
+real station PC: **[docs/REAL_WORLD.md](docs/REAL_WORLD.md)**.
 
 ![Real HIL capture: known-good vs regressed firmware](docs/assets/demo.svg)
 
@@ -57,6 +61,27 @@ on the resume:
 docker compose up --build     # full stack + MongoDB → http://localhost:8000
 ```
 
+## Backends: from CI to the station floor
+
+| Backend | Transport | Where it runs | Verification |
+|---|---|---|---|
+| `simulator` | in-process physics model | CI, laptop | 33 automated tests |
+| `ni-daqmx` | NI-DAQmx AO/AI, hardware-timed | NI PXI / cDAQ / USB-DAQ | adapter ready; per-site validation |
+| `scpi` | SCPI over TCP :5025, `*IDN?`, error queue, reconnect | Keysight / Tektronix / Rigol bench | full deploy loop over TCP vs simulated instrument in CI |
+| `modbus` | Modbus TCP :502, MBAP + FC03/04/06/16, exceptions | Emerson / industrial PLC | full deploy loop over TCP vs simulated device in CI |
+
+```bash
+cp examples/station/scpi-bench.json station.json   # edit instrument IP + flasher
+hil-runner serve --port 8000                       # dashboard shows live station status
+hil-runner sim-instrument --protocol modbus        # no PLC handy? real protocol, simulated device
+```
+
+Real deployment path: external flasher hook (`HIL_FLASH_CMD`, failure
+blocks promotion and rolls back), `HIL_API_KEY` auth on mutating endpoints,
+`HIL_WEBHOOK_URL` Slack/Teams alerts on rollback/promotion, and
+`HIL_SCHEDULE_MINUTES` scheduled runs that catch drift between deploys.
+Full wiring, register maps and flasher examples: [docs/REAL_WORLD.md](docs/REAL_WORLD.md).
+
 ## Why this is more than "run some tests"
 
 | Problem in real HIL testing | How this project solves it |
@@ -67,7 +92,7 @@ docker compose up --build     # full stack + MongoDB → http://localhost:8000
 | Power loss mid-deploy corrupts state | Last-known-good pointer persisted atomically (write-temp + `os.replace`) |
 | Tampered / corrupted firmware image | SHA-256 sealed bundles; checksum verified in the HAL before flashing |
 | DUT overheats / over-currents during a test | Safety interlocks abort the run (`ABORTED_SAFETY`) and count as critical |
-| "It worked on my bench" | Hardware Abstraction Layer: simulator, NI-DAQmx, and future VeriStand/PXI backends share one interface |
+| "It worked on my bench" | Hardware Abstraction Layer: simulator, NI-DAQmx, SCPI bench instruments and Modbus PLCs share one interface; protocol drivers are CI-tested over real TCP against simulated instruments |
 | CI can't read the results | JUnit XML output + exit codes (`0` promoted, `2` rolled back) for Jenkins / GitHub Actions / Azure DevOps |
 | No traceability | MongoDB (Atlas) / SQLite / in-memory stores behind one interface; append-only audit log |
 | "It passed once" proves nothing | **Cpk repeatability study** (30-unit population, worst-case Cpk 2.17) + **SPC trend charts** with baseline bands |
@@ -82,7 +107,9 @@ flowchart LR
     API[FastAPI + Dashboard] --> DM
     DM -->|flash candidate| HAL[Hardware Abstraction Layer]
     HAL --> SIM[Physics Simulator]
-    HAL --> NI[NI-DAQmx backend<br/>PXI / cDAQ / USB-DAQ]
+    HAL --> NI[NI-DAQmx<br/>PXI / cDAQ]
+    HAL --> SCPI[SCPI bench instrument<br/>TCP :5025]
+    HAL --> MB[Modbus PLC<br/>TCP :502]
     DM --> RUN[Runner: retries, timeouts,<br/>safety aborts, deterministic seeds]
     RUN --> MET[Metrics: steady-state, settling,<br/>overshoot, RMS, noise floor, freq]
     MET --> REG[Regression detector<br/>limits + baseline drift]
@@ -150,7 +177,7 @@ Metrics available: `mean`, `std`, `rms`, `min`, `max`, `peak_to_peak`,
 `settling_time_s`, `overshoot_pct`, `freq_est_hz` (Schmitt-trigger estimator),
 `snr_db`.
 
-## Running on real NI hardware
+## Running on real hardware
 
 ```bash
 pip install ".[ni]"        # plus NI-DAQmx drivers on the station
@@ -159,15 +186,19 @@ python -m hil_runner.cli --backend ni-daqmx deploy \
     --firmware examples/firmware/v1.1.1.json
 ```
 
-The NI backend (`hil_runner/hardware/ni_daqmx.py`) generates the stimulus on an
-analog-output channel and acquires the DUT response on an analog-input channel
-with hardware-timed, finite acquisition — the same pattern used with NI PXI/cDAQ
-modules. Nothing above the HAL changes. In an NI TestStand environment, the CLI
-exit code / JUnit XML drop straight into a sequence step; with VeriStand, the
-HAL is where the stimulus channel mapping would live.
+The NI backend generates stimulus on an analog-output channel and acquires
+the DUT response on an analog-input channel with hardware-timed, finite
+acquisition. The SCPI and Modbus drivers speak their wire protocols
+directly (stdlib sockets, no VISA/Modbus library) and are exercised in CI
+against simulated instruments implementing the real protocols over TCP.
+Nothing above the HAL changes between backends. In an NI TestStand
+environment, the CLI exit code / JUnit XML drop straight into a sequence
+step. Wiring, register maps, flasher examples and safety interlocks:
+[docs/REAL_WORLD.md](docs/REAL_WORLD.md).
 
-> Honesty note: the simulator and DAQmx adapter are complete and tested in
-> software; validation on physical NI hardware is the next step (see Roadmap).
+> Honesty note: protocol code is verified over TCP against simulated
+> instruments; validation on your specific physical instrument/PLC/DAQ is
+> still required per site (see docs/REAL_WORLD.md, "Honest limits").
 
 ## Project structure
 
@@ -188,12 +219,19 @@ hil_runner/
   hardware/
     base.py            # HAL protocol + safety exception
     simulator.py       # physics-based DUT (gain/offset/τ/saturation/noise/drift)
-    ni_daqmx.py        # real NI hardware backend
+    ni_daqmx.py        # NI PXI/cDAQ/USB-DAQ backend
+    scpi.py            # SCPI-over-TCP bench instrument driver (stdlib sockets)
+    modbus.py          # Modbus TCP driver: MBAP, FC03/04/06/16, exceptions
+    sim_instrument.py  # simulated SCPI/Modbus instruments (real protocols, for CI)
+  station.py           # station.json + env config, backend/flasher/webhook factory
+  core/flasher.py      # external flasher hook (OpenOCD/J-Link/STM32Cube...)
+  core/alerts.py       # webhook alerts (Slack/Teams JSON)
+  core/scheduler.py    # scheduled regression runs vs active firmware
 public/                # dashboard frontend (HTML/CSS/JS, no build step)
 api/index.py           # Vercel serverless entry point
 vercel.json            # /api/* → FastAPI function, public/ → CDN
-examples/              # motor-controller suite + good / regressed / fixed firmware
-tests/                 # 18 tests: metrics, safety, checksum, rollback E2E, API-facing flows
+examples/              # suites, firmware presets, station.json examples per backend
+tests/                 # 33 tests: rollback E2E, SCPI/Modbus over TCP, flasher, auth, webhook, scheduler
 Dockerfile, docker-compose.yml, .github/workflows/ci.yml, Makefile
 ```
 
@@ -215,7 +253,8 @@ Dockerfile, docker-compose.yml, .github/workflows/ci.yml, Makefile
 - [x] Trend charts across runs (SPC-style, with baseline bands)
 - [x] Signed firmware bundles (HMAC-SHA256; asymmetric signatures next)
 - [x] Cpk repeatability / process-capability analytics
-- [ ] Validate NI-DAQmx backend on physical PXI/cDAQ hardware
+- [x] SCPI + Modbus TCP drivers, flasher hook, API auth, webhooks, scheduled runs
+- [ ] Validate backends on physical PXI/cDAQ, bench instrument and PLC hardware
 - [ ] Parallel multi-DUT execution (one runner per station slot)
 - [ ] TestStand sequence adapter + VeriStand channel mapping
 

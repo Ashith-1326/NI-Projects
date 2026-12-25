@@ -1,0 +1,4 @@
+{
+  "station_name": "CI / laptop (simulated DUT)",
+  "backend": "simulator"
+}

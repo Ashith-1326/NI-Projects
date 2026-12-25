@@ -248,3 +248,5 @@ footer b{color:var(--text);font-weight:600}
   html{scroll-behavior:auto}
   *,*::before,*::after{animation:none!important;transition:none!important}
 }
+.station-grid{margin-bottom:0}
+.station-grid b{font-size:.85rem;overflow-wrap:anywhere}

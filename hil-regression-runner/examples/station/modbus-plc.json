@@ -1,0 +1,20 @@
+{
+  "station_name": "Line 2 — Modbus PLC",
+  "backend": "modbus",
+  "modbus": {
+    "host": "192.168.1.60",
+    "port": 502,
+    "unit_id": 1,
+    "timeout_s": 5.0,
+    "send_params": true,
+    "max_voltage": 10.0,
+    "registers": {
+      "identity": 0, "stimulus": 1, "seed": 2, "period_us": 4,
+      "params_base": 10, "measurement": 0, "temperature": 1, "status": 2
+    },
+    "scaling": {"stimulus": 1000, "measurement": 1000}
+  },
+  "flasher": {"command": "", "timeout_s": 120},
+  "webhook_url": "",
+  "schedule_minutes": 60
+}

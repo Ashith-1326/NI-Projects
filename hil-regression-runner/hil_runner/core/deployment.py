@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..hardware.base import DeviceUnderTest
-from .models import FirmwareBundle, RunResult, TestSuite
+from .flasher import Flasher, FlashError
+from .models import CaseResult, FirmwareBundle, RunResult, RunStatus, Severity, TestSuite
 from .regression import baseline_from_results
 from .runner import Runner
 
@@ -36,7 +37,8 @@ class DeployOutcome:
 
 class DeploymentManager:
     def __init__(self, dut: DeviceUnderTest, store, state_path: str | Path | None = None,
-                 signing_key: str | None = None) -> None:
+                 signing_key: str | None = None, flasher: Flasher | None = None,
+                 notifier=None) -> None:
         """state_path=None stores last-known-good in the database (MongoDB /
         memory / SQLite kv) — required on serverless, where the filesystem
         is ephemeral. A path keeps the atomic-file behaviour for a station."""
@@ -46,12 +48,39 @@ class DeploymentManager:
         self.runner = Runner(dut)
         # If a signing key is configured, unsigned/forged bundles never flash.
         self.signing_key = signing_key or os.environ.get("HIL_SIGNING_KEY") or None
+        # Optional real-world hooks: external flasher + webhook alerts.
+        self.flasher = flasher
+        self.notifier = notifier
 
     def _check_signature(self, bundle: FirmwareBundle) -> None:
         if self.signing_key and not bundle.verify_signature(self.signing_key):
             self.store.audit("security:signature_rejected", bundle.version)
             raise ValueError(
                 f"firmware {bundle.version} has no valid HMAC signature; refusing to flash")
+
+    def _notify(self, event: str, text: str, **fields) -> None:
+        if self.notifier is not None:
+            self.notifier.notify(event, text, **fields)
+
+    def _flash(self, bundle: FirmwareBundle) -> None:
+        """Flash via the external tool when configured, then load the DUT.
+
+        Raises FlashError (audited) when the vendor tool fails; callers
+        decide whether that aborts (baseline) or rolls back (deploy)."""
+        if self.flasher is not None:
+            self.store.audit("flash:start", f"{bundle.version} via {self.flasher.command_template}")
+            try:
+                result = self.flasher.flash(bundle)
+            except FlashError as exc:
+                self.store.audit("flash:failed", str(exc))
+                self._notify("flash_failed",
+                             f"HIL flash failed for {bundle.version}: {exc}",
+                             firmware=bundle.version)
+                raise
+            tail = result.output[-300:] if result.output else "(no output)"
+            self.store.audit("flash:ok",
+                             f"{bundle.version} in {result.duration_s:.1f}s: {tail}")
+        self.dut.load_firmware(bundle)
 
     # -- persisted last-known-good -------------------------------------------
     def _read_state(self) -> dict:
@@ -84,7 +113,10 @@ class DeploymentManager:
     def establish_baseline(self, bundle: FirmwareBundle, suite: TestSuite) -> RunResult:
         """Flash a trusted bundle, run the suite, save it as the golden baseline."""
         self._check_signature(bundle)
-        self.dut.load_firmware(bundle)
+        try:
+            self._flash(bundle)
+        except FlashError as exc:
+            raise RuntimeError(f"baseline flash failed: {exc}") from exc
         run = self.runner.run_suite(suite)
         self.store.save_run(run)
         if run.failed:
@@ -98,6 +130,10 @@ class DeploymentManager:
         self._write_state(state)
         self.store.record_deployment(bundle.version, "baseline_established",
                                      f"suite={suite.name} run={run.run_id}")
+        self._notify("baseline_established",
+                     f"HIL golden baseline established: {bundle.version} "
+                     f"(suite {suite.name}, run {run.run_id}).",
+                     firmware=bundle.version, run_id=run.run_id)
         return run
 
     def deploy(self, candidate: FirmwareBundle, suite: TestSuite,
@@ -110,7 +146,32 @@ class DeploymentManager:
 
         self._check_signature(candidate)
         self.store.audit("deploy:start", f"candidate={candidate.version} baseline={baseline_version}")
-        self.dut.load_firmware(candidate)  # checksum verified inside the HAL
+        try:
+            self._flash(candidate)  # checksum verified inside the HAL
+        except FlashError as exc:
+            # A build that cannot even flash must never be promoted:
+            # restore last-known-good and verify, exactly like a regression.
+            reason = f"flash failed for {candidate.version}: {exc}; rolling back to {lkg.version}"
+            self.store.audit("rollback:start", reason)
+            self._flash(lkg)
+            verification = self.runner.run_suite(suite, baseline_metrics, baseline_version)
+            self.store.save_run(verification)
+            failed_run = RunResult(
+                suite=suite.name, firmware_version=candidate.version,
+                status=RunStatus.FAILED, baseline_version=baseline_version,
+                cases=[CaseResult(case_id="__flash__", name="External flasher",
+                                  severity=Severity.CRITICAL, metrics={},
+                                  failures=[str(exc)])])
+            self.store.save_run(failed_run)
+            self.store.record_deployment(lkg.version, "auto_rollback",
+                                         f"{reason}; verification run {verification.run_id}")
+            self._notify("auto_rollback",
+                         f"HIL auto-rollback: {candidate.version} failed to flash; "
+                         f"station restored to {lkg.version}.",
+                         firmware=candidate.version, active=lkg.version)
+            return DeployOutcome("rolled_back", candidate.version, lkg.version,
+                                 failed_run, verification_run=verification,
+                                 reason=reason)
         run = self.runner.run_suite(suite, baseline_metrics, baseline_version)
         self.store.save_run(run)
 
@@ -123,6 +184,10 @@ class DeploymentManager:
             self._write_state(state)
             self.store.record_deployment(candidate.version, "promoted",
                                          f"suite={suite.name} run={run.run_id} all green")
+            self._notify("promoted",
+                         f"HIL promotion: {candidate.version} passed {suite.name} "
+                         f"and is now last-known-good (run {run.run_id}).",
+                         firmware=candidate.version, run_id=run.run_id)
             return DeployOutcome("promoted", candidate.version, candidate.version, run,
                                  reason="regression suite passed")
 
@@ -130,7 +195,7 @@ class DeploymentManager:
         failed_cases = [c.case_id for c in run.cases if c.failures]
         reason = f"regression in {failed_cases} (run {run.run_id}); rolling back to {lkg.version}"
         self.store.audit("rollback:start", reason)
-        self.dut.load_firmware(lkg)
+        self._flash(lkg)
         verification = self.runner.run_suite(suite, baseline_metrics, baseline_version)
         self.store.save_run(verification)
         self.store.record_deployment(
@@ -138,6 +203,12 @@ class DeploymentManager:
             f"{reason}; verification run {verification.run_id} "
             f"{'PASSED' if not verification.failed else 'FAILED'}",
         )
+        self._notify("auto_rollback",
+                     f"HIL auto-rollback: {candidate.version} regressed "
+                     f"({', '.join(failed_cases)}); station restored to {lkg.version} "
+                     f"and verification {'passed' if not verification.failed else 'FAILED'}.",
+                     firmware=candidate.version, active=lkg.version,
+                     run_id=run.run_id)
         return DeployOutcome("rolled_back", candidate.version, lkg.version, run,
                              verification_run=verification, reason=reason)
 
@@ -146,11 +217,14 @@ class DeploymentManager:
         if lkg is None:
             raise RuntimeError("nothing to roll back to")
         baseline = self.store.get_baseline(suite.name)
-        self.dut.load_firmware(lkg)
+        self._flash(lkg)
         run = self.runner.run_suite(
             suite, baseline[1] if baseline else None, baseline[0] if baseline else None
         )
         self.store.save_run(run)
         self.store.record_deployment(lkg.version, "manual_rollback", f"run={run.run_id}")
+        self._notify("manual_rollback",
+                     f"HIL manual rollback to {lkg.version} (run {run.run_id}).",
+                     firmware=lkg.version, run_id=run.run_id)
         return DeployOutcome("rolled_back", lkg.version, lkg.version, run,
                              reason="manual rollback requested")

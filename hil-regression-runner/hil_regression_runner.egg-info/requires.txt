@@ -1,0 +1,15 @@
+
+[api]
+fastapi>=0.110
+uvicorn>=0.29
+pymongo>=4.6
+
+[dev]
+pytest>=8.0
+ruff>=0.4
+
+[ni]
+nidaqmx>=0.9
+
+[yaml]
+PyYAML>=6.0

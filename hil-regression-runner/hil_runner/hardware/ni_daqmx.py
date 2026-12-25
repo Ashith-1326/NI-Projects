@@ -37,8 +37,10 @@ class NIDAQmxDevice:
         return self._version
 
     def health(self) -> dict:
-        return {"backend": "ni-daqmx", "ao": self.ao_channel, "ai": self.ai_channel,
-                "firmware": self._version}
+        return {"backend": "ni-daqmx", "connection": "connected", "simulated": False,
+                "identity": f"NI-DAQmx {self.ao_channel} -> {self.ai_channel}",
+                "ao": self.ao_channel, "ai": self.ai_channel,
+                "firmware": self._version, "temperature_c": None}
 
     def run_stimulus(self, case: TestCase, seed: int) -> list[float]:
         import nidaqmx

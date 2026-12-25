@@ -10,16 +10,26 @@
 - Implemented dual regression detection — absolute spec limits plus
   golden-baseline drift thresholds — with deterministic seeded stimulus so
   failures are reproducible and never caused by measurement noise.
-- Designed a hardware abstraction layer with a physics-based DUT simulator
-  (gain/offset/time-constant/saturation/thermal drift) and an NI-DAQmx backend
-  for PXI/cDAQ hardware, so the same suite runs in CI and on a real test station.
+- Designed a hardware abstraction layer with four backends behind one
+  interface — physics simulator (CI), NI-DAQmx (PXI/cDAQ), SCPI-over-TCP
+  bench instruments (Keysight/Tektronix/Rigol, port 5025) and Modbus TCP
+  PLCs (Emerson/industrial, port 502) — with the protocol drivers written
+  on stdlib sockets (MBAP framing, FC03/04/06/16, exception decoding;
+  SCPI error-queue checks and reconnect) and CI-tested end-to-end over
+  real TCP against simulated instruments implementing the wire protocols.
+- Built the real deployment path around the gate: external flasher hook
+  (OpenOCD/STM32CubeProgrammer/J-Link command template; a failed flash
+  blocks promotion and triggers rollback), API-key auth on mutating
+  endpoints, Slack/Teams webhook alerts on rollback/promotion, and
+  scheduled regression runs that catch station drift between deploys —
+  all selected per station via station.json / environment.
 - Added quality analytics used in production test: 30-unit repeatability /
   Cpk process-capability study (worst-case Cpk 2.17) and SPC trend charts
   with baseline bands, across three DUT suites (motor, power, sensor).
 - Shipped as a full-stack product: live dashboard frontend, FastAPI backend,
   MongoDB Atlas persistence, deployed on Vercel (serverless) with Docker +
   GitHub Actions CI, JUnit XML for CI gates, HTML reports with signal captures,
-  SQLite run/deployment/audit persistence, 18 automated tests.
+  SQLite run/deployment/audit persistence, 33 automated tests.
 
 ## 30-second pitch
 
@@ -63,10 +73,34 @@ as critical (triggering rollback). Firmware bundles are SHA-256 sealed and
 verified before flashing; a failing build can never be blessed as the golden
 baseline.
 
+**Is this just a demo? How would it run on our station?**
+The simulator is one of four backends. On a station PC you copy a
+station.json (examples for NI-DAQmx, SCPI bench, Modbus PLC are in the
+repo), point it at the instrument IP / DAQ channels, set the flasher
+command for your vendor tool, and the identical gate runs against real
+hardware — dashboard shows backend, connection status and instrument
+identity live. The SCPI/Modbus drivers are tested over real TCP against
+simulated instruments that implement the actual protocols, so framing,
+error queues and exception paths are proven; what remains per site is
+validating against your specific instrument dialect and wiring.
+
+**Why write Modbus/SCPI drivers instead of using a library?**
+Station PCs are often locked-down and offline; stdlib sockets mean zero
+install friction and no VISA runtime. The protocols are small — MBAP
+framing plus four function codes, line-based SCPI — and writing them
+means I understand exactly what is on the wire when something fails at
+2 a.m. on a line.
+
+**What happens when the flasher itself fails?**
+Same as a regression: promotion is blocked, last-known-good is re-flashed,
+the suite re-runs to verify, and the incident (with flasher output) is in
+the audit log and fired to the webhook. A build that cannot flash can
+never become last-known-good.
+
 **What would you do next with real hardware / more time?**
-Validate the DAQmx backend on a cDAQ/PXI chassis, add parallel multi-DUT
-slots, SPC trend charts across runs, and signed (not just checksummed)
-firmware bundles. — Say this proactively; it shows you know exactly where the
+Validate each backend on physical hardware (cDAQ/PXI chassis, a Keysight
+supply, a PLC), add parallel multi-DUT slots, and asymmetric firmware
+signatures. — Say this proactively; it shows you know exactly where the
 boundary of the current work is.
 
 ## Demo script (2 minutes, live)
@@ -82,6 +116,9 @@ boundary of the current work is.
 
 ## Do NOT claim
 
-- That it has run on physical NI hardware (adapter is ready; say exactly that).
+- That it has run on physical NI/SCPI/Modbus hardware. Say exactly this:
+  "Protocol drivers are tested end-to-end over TCP against simulated
+  instruments implementing the real wire protocols; physical validation
+  is per-site."
 - Metrics you didn't measure. The numbers in the demo (6 cases, 21% drift,
-  18 tests) are real and reproducible — use those.
+  33 tests) are real and reproducible — use those.
