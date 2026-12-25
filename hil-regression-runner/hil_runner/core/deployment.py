@@ -35,7 +35,8 @@ class DeployOutcome:
 
 
 class DeploymentManager:
-    def __init__(self, dut: DeviceUnderTest, store, state_path: str | Path | None = None) -> None:
+    def __init__(self, dut: DeviceUnderTest, store, state_path: str | Path | None = None,
+                 signing_key: str | None = None) -> None:
         """state_path=None stores last-known-good in the database (MongoDB /
         memory / SQLite kv) — required on serverless, where the filesystem
         is ephemeral. A path keeps the atomic-file behaviour for a station."""
@@ -43,6 +44,14 @@ class DeploymentManager:
         self.store = store
         self.state_path = Path(state_path) if state_path else None
         self.runner = Runner(dut)
+        # If a signing key is configured, unsigned/forged bundles never flash.
+        self.signing_key = signing_key or os.environ.get("HIL_SIGNING_KEY") or None
+
+    def _check_signature(self, bundle: FirmwareBundle) -> None:
+        if self.signing_key and not bundle.verify_signature(self.signing_key):
+            self.store.audit("security:signature_rejected", bundle.version)
+            raise ValueError(
+                f"firmware {bundle.version} has no valid HMAC signature; refusing to flash")
 
     # -- persisted last-known-good -------------------------------------------
     def _read_state(self) -> dict:
@@ -74,6 +83,7 @@ class DeploymentManager:
     # -- core flow ------------------------------------------------------------
     def establish_baseline(self, bundle: FirmwareBundle, suite: TestSuite) -> RunResult:
         """Flash a trusted bundle, run the suite, save it as the golden baseline."""
+        self._check_signature(bundle)
         self.dut.load_firmware(bundle)
         run = self.runner.run_suite(suite)
         self.store.save_run(run)
@@ -98,6 +108,7 @@ class DeploymentManager:
             raise RuntimeError("no golden baseline / last-known-good; run establish_baseline first")
         baseline_version, baseline_metrics = baseline
 
+        self._check_signature(candidate)
         self.store.audit("deploy:start", f"candidate={candidate.version} baseline={baseline_version}")
         self.dut.load_firmware(candidate)  # checksum verified inside the HAL
         run = self.runner.run_suite(suite, baseline_metrics, baseline_version)

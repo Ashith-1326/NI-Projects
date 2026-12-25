@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import time
 import uuid
@@ -36,6 +37,7 @@ class FirmwareBundle:
     params: dict[str, float] = field(default_factory=dict)
     notes: str = ""
     checksum: str = ""
+    signature: str = ""  # optional HMAC-SHA256 over the checksum
 
     def compute_checksum(self) -> str:
         payload = json.dumps(
@@ -50,6 +52,20 @@ class FirmwareBundle:
     def verify(self) -> bool:
         return bool(self.checksum) and self.checksum == self.compute_checksum()
 
+    def sign(self, key: str) -> FirmwareBundle:
+        """HMAC-sign the sealed bundle (production: key in a secrets manager)."""
+        self.seal()
+        self.signature = hmac.new(key.encode(), self.checksum.encode(),
+                                  hashlib.sha256).hexdigest()
+        return self
+
+    def verify_signature(self, key: str) -> bool:
+        if not self.signature or not self.verify():
+            return False
+        expected = hmac.new(key.encode(), self.checksum.encode(),
+                            hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, self.signature)
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> FirmwareBundle:
         return cls(
@@ -57,6 +73,7 @@ class FirmwareBundle:
             params={k: float(v) for k, v in data.get("params", {}).items()},
             notes=data.get("notes", ""),
             checksum=data.get("checksum", ""),
+            signature=data.get("signature", ""),
         )
 
     def to_dict(self) -> dict[str, Any]:

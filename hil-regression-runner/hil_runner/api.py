@@ -11,9 +11,11 @@ locally, so `hil-runner serve` gives the full product on one port.
 from __future__ import annotations
 
 import os
+import time
+import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -69,6 +71,27 @@ app = FastAPI(title="HIL Regression Runner", version=__version__,
               description="Hardware-in-the-Loop regression gate with automatic rollback.")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"],
                    allow_headers=["*"])
+
+
+@app.middleware("http")
+async def security_and_tracing(request: Request, call_next):
+    """Security headers + request ID + timing on every response."""
+    request_id = uuid.uuid4().hex[:12]
+    start = time.monotonic()
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Response-Time-Ms"] = f"{(time.monotonic() - start) * 1000:.1f}"
+    return response
+
+
+SIGNING_KEY = os.environ.get("HIL_SIGNING_KEY") or None
+
+
+def _seal(bundle: FirmwareBundle) -> FirmwareBundle:
+    return bundle.sign(SIGNING_KEY) if SIGNING_KEY else bundle.seal()
 
 
 class DeployRequest(BaseModel):
@@ -142,7 +165,7 @@ def presets() -> dict:
 
 @app.post("/api/baseline")
 def baseline(req: DeployRequest) -> dict:
-    bundle = FirmwareBundle(req.version, req.params, req.notes).seal()
+    bundle = _seal(FirmwareBundle(req.version, req.params, req.notes))
     try:
         run = manager.establish_baseline(bundle, _suite(req.suite))
     except RuntimeError as exc:
@@ -153,7 +176,7 @@ def baseline(req: DeployRequest) -> dict:
 @app.post("/api/deploy")
 def deploy(req: DeployRequest) -> dict:
     """Deploy a candidate build; auto-rolls back on any regression."""
-    bundle = FirmwareBundle(req.version, req.params, req.notes).seal()
+    bundle = _seal(FirmwareBundle(req.version, req.params, req.notes))
     try:
         return _outcome(manager.deploy(bundle, _suite(req.suite)))
     except RuntimeError as exc:
@@ -164,7 +187,7 @@ def deploy(req: DeployRequest) -> dict:
 def deploy_preset(version: str, suite: str | None = None) -> dict:
     if version not in PRESETS:
         raise HTTPException(404, f"unknown preset {version}")
-    bundle = load_firmware(PRESETS[version])
+    bundle = _seal(load_firmware(PRESETS[version]))  # trusted server-side presets
     suite_obj = _suite(suite)
     if version == "v1.0.0":
         run = manager.establish_baseline(bundle, suite_obj)

@@ -210,3 +210,20 @@ def test_all_suites_catch_regressed_firmware(tmp_path):
         good = mgr.deploy(load_firmware(ROOT / "examples/firmware/v1.1.1.json"), suite)
         assert bad.action == "rolled_back", suite_file
         assert good.action == "promoted", suite_file
+
+
+def test_signed_bundles_and_forgery_rejection(tmp_path):
+    from hil_runner.core.mongo_store import MemoryStore
+    key = "test-signing-key"
+    mgr = DeploymentManager(SimulatedDAQ(), MemoryStore(), signing_key=key)
+    suite = load_suite(SUITE)
+    good = load_firmware(ROOT / "examples/firmware/v1.0.0.json").sign(key)
+    mgr.establish_baseline(good, suite)
+    forged = load_firmware(ROOT / "examples/firmware/v1.1.1.json").sign("attacker-key")
+    with pytest.raises(ValueError, match="HMAC signature"):
+        mgr.deploy(forged, suite)
+    unsigned = load_firmware(ROOT / "examples/firmware/v1.1.1.json")
+    with pytest.raises(ValueError, match="HMAC signature"):
+        mgr.deploy(unsigned, suite)
+    legit = load_firmware(ROOT / "examples/firmware/v1.1.1.json").sign(key)
+    assert mgr.deploy(legit, suite).action == "promoted"
