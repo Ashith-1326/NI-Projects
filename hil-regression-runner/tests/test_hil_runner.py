@@ -130,7 +130,7 @@ def test_memory_store_full_rollback_flow():
     outcome = mgr.deploy(load_firmware(ROOT / "examples/firmware/v1.1.0-regressed.json"), suite)
     assert outcome.action == "rolled_back"
     assert mgr.last_known_good().version == "v1.0.0"
-    assert mgr.store.backend == "memory-demo"
+    assert mgr.store.backend == "memory"
     assert len(mgr.store.history()) == 3  # baseline + failed deploy + verification
     mgr.store.reset()
     assert mgr.store.history() == [] and mgr.last_known_good() is None
@@ -142,7 +142,7 @@ def test_mongo_store_interface_matches():
     from hil_runner.core.mongo_store import MemoryStore, MongoStore
     for method in ("save_run", "history", "get_run", "save_baseline", "get_baseline",
                    "record_deployment", "deployments", "audit", "audit_log",
-                   "get_kv", "set_kv", "reset"):
+                   "get_kv", "set_kv", "reset", "save_build", "get_build", "list_builds"):
         assert callable(getattr(MongoStore, method)), method
         assert callable(getattr(MemoryStore, method)), method
 

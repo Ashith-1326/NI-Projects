@@ -1,9 +1,9 @@
-"""FastAPI backend — station PC, Docker and Vercel serverless from one codebase.
+"""HIL Station Console backend — station PC, Docker and Vercel from one codebase.
 
 Database selection (first match wins):
   MONGODB_URI set   -> MongoDB Atlas (persistent, production)
   HIL_DB set        -> SQLite file (local station)
-  neither           -> in-memory demo store (live link works instantly)
+  neither           -> in-memory store (ephemeral; seeded sample history)
 
 Station selection: station.json / HIL_BACKEND chooses the DUT backend
 (simulator | ni-daqmx | scpi | modbus) plus flasher hook, webhook alerts
@@ -32,6 +32,13 @@ from .core.loader import load_firmware, load_suite
 from .core.models import FirmwareBundle
 from .core.runner import Runner
 from .paths import find_root
+from .registry import (
+    bundle_of,
+    compute_stats,
+    make_build,
+    seed_station_history,
+    sync_build_statuses,
+)
 from .station import build_dut, build_flasher, build_notifier, load_station_config, station_status
 
 ROOT = find_root()
@@ -77,6 +84,11 @@ manager = DeploymentManager(
     notifier=build_notifier(station_config, audit=store.audit),
 )
 
+# Sample operational history on a fresh simulator station (HIL_SEED=0 to
+# disable; never on hardware backends, never over existing data).
+if station_config["backend"] == "simulator":
+    seed_station_history(store, dut, {k: load_suite(v) for k, v in SUITES.items()})
+
 # Scheduled regression runs against active firmware (station PCs; off by
 # default, HIL_SCHEDULE_MINUTES to enable).
 scheduler = None
@@ -88,7 +100,7 @@ if station_config.get("schedule_minutes"):
         notifier=manager.notifier,
     ).start()
 
-app = FastAPI(title="HIL Regression Runner", version=__version__,
+app = FastAPI(title="HIL Station Console", version=__version__,
               docs_url="/api/docs", openapi_url="/api/openapi.json",
               description="Hardware-in-the-Loop regression gate with automatic rollback.")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"],
@@ -134,6 +146,23 @@ class DeployRequest(BaseModel):
     params: dict[str, float] = {}
     notes: str = ""
     suite: str | None = None
+    triggered_by: str = "console"
+
+
+class BuildRegisterRequest(BaseModel):
+    version: str = Field(min_length=1, max_length=40)
+    commit_sha: str = ""
+    branch: str = ""
+    author: str = ""
+    notes: str = ""
+    params: dict[str, float] = {}
+    bundle: dict | None = None  # alternatively paste a full bundle JSON
+
+
+class GateDeployRequest(BaseModel):
+    suite: str | None = None
+    triggered_by: str = "console"
+    establish_baseline: bool = False
 
 
 def _state() -> dict:
@@ -147,8 +176,10 @@ def _state() -> dict:
         "dut": dut.health(),
         "station": station_status(station_config, dut,
                                   auth_required=API_KEY is not None),
-        "runs": len(store.history(100)),
-        "deployments": len(store.deployments(100)),
+        "runs": len(store.history(500)),
+        "deployments": len(store.deployments(500)),
+        "builds": len(store.list_builds()),
+        "active_build": store.get_build(dut.current_version()),
     }
 
 
@@ -162,6 +193,140 @@ def _outcome(outcome) -> dict:
         "verification_run": outcome.verification_run.to_dict()
         if outcome.verification_run else None,
         "state": _state(),
+    }
+
+
+
+def _triggered_by(request: Request, fallback: str = "console") -> str:
+    return request.headers.get("x-triggered-by") or fallback
+
+
+def _ensure_build(bundle: FirmwareBundle, author: str = "") -> dict:
+    build = store.get_build(bundle.version)
+    if build is None:
+        build = make_build(bundle, author=author)
+        store.save_build(build)
+        store.audit("build:registered",
+                    f"{bundle.version} registered"
+                    + (f" by {author}" if author else ""))
+    return build
+
+
+def _sync(outcome_action: str, candidate: str, run_id: str | None = None) -> None:
+    lkg = manager.last_known_good()
+    sync_build_statuses(
+        store, active=dut.current_version(),
+        last_known_good=lkg.version if lkg else None,
+        outcome_action=outcome_action, candidate=candidate, run_id=run_id)
+
+
+@app.get("/api/builds")
+def list_builds() -> list[dict]:
+    return store.list_builds()
+
+
+@app.post("/api/builds", dependencies=AUTH, status_code=201)
+def register_build(req: BuildRegisterRequest, request: Request) -> dict:
+    """Register a firmware artifact in the builds registry (candidate)."""
+    if req.bundle:
+        bundle = FirmwareBundle.from_dict(
+            {"version": req.version, **req.bundle} if "version" not in req.bundle
+            else req.bundle)
+        if req.params:
+            bundle.params = req.params
+        if req.notes:
+            bundle.notes = req.notes
+    else:
+        bundle = FirmwareBundle(req.version, req.params, req.notes)
+    bundle = _seal(bundle)
+    if store.get_build(bundle.version) is not None:
+        raise HTTPException(409, f"build {bundle.version} is already registered")
+    build = make_build(bundle, commit_sha=req.commit_sha, branch=req.branch,
+                       author=req.author or _triggered_by(request))
+    store.save_build(build)
+    store.audit("build:registered",
+                f"{bundle.version} registered by {build['author'] or 'console'}"
+                + (f" ({req.branch}@{req.commit_sha})" if req.commit_sha else ""))
+    return build
+
+
+@app.get("/api/builds/{version}")
+def get_build(version: str) -> dict:
+    build = store.get_build(version)
+    if build is None:
+        raise HTTPException(404, f"build {version} is not registered")
+    return build
+
+
+@app.post("/api/builds/{version}/deploy", dependencies=AUTH)
+def deploy_build(version: str, req: GateDeployRequest, request: Request) -> dict:
+    """Run the regression gate for a registered build.
+
+    Flash hook -> suite vs golden baseline -> promote to last-known-good,
+    or auto-rollback + verification. The first build on an empty station
+    establishes the golden baseline."""
+    build = store.get_build(version)
+    if build is None:
+        raise HTTPException(404, f"build {version} is not registered")
+    bundle = _seal(bundle_of(build))
+    suite_obj = _suite(req.suite)
+    triggered_by = _triggered_by(request, req.triggered_by)
+    no_baseline = store.get_baseline(suite_obj.name) is None
+    try:
+        if req.establish_baseline or no_baseline:
+            run = manager.establish_baseline(bundle, suite_obj,
+                                             triggered_by=triggered_by)
+            _sync("baseline_established", version, run.run_id)
+            return {"action": "baseline_established", "candidate_version": version,
+                    "active_version": version, "reason": "golden baseline established",
+                    "run": run.to_dict(), "verification_run": None, "state": _state()}
+        outcome = manager.deploy(bundle, suite_obj, triggered_by=triggered_by)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    _sync(outcome.action, version, outcome.run.run_id)
+    return _outcome(outcome)
+
+
+@app.post("/api/gate/rerun", dependencies=AUTH)
+def rerun_gate(req: GateDeployRequest, request: Request) -> dict:
+    """Re-run the regression gate against the active build (drift watch)."""
+    suite_obj = _suite(req.suite)
+    baseline = store.get_baseline(suite_obj.name)
+    if baseline is None or dut.current_version() == "unprovisioned":
+        raise HTTPException(409, "no active build / golden baseline on this station")
+    run = Runner(dut).run_suite(suite_obj, baseline[1], baseline[0])
+    store.save_run(run)
+    store.audit("gate:rerun",
+                f"{dut.current_version()} re-ran {suite_obj.name}: "
+                f"{run.passed} passed, {run.failed} failed (run {run.run_id})")
+    return {"action": "gate_rerun", "active_version": dut.current_version(),
+            "run": run.to_dict(), "state": _state()}
+
+
+@app.get("/api/stats")
+def stats() -> dict:
+    lkg = manager.last_known_good()
+    return compute_stats(store, active_version=dut.current_version(),
+                         last_known_good=lkg.version if lkg else None)
+
+
+@app.get("/api/station")
+def station() -> dict:
+    return {
+        "station": station_status(station_config, dut,
+                                  auth_required=API_KEY is not None),
+        "database": getattr(store, "backend", "unknown"),
+        "suites": suites(),
+        "gate_policy": {
+            "dual_detection": "absolute spec limits + % drift vs golden baseline",
+            "warn_band": "WARN at 70% of the drift budget, before failure",
+            "rollback": "automatic on FAIL/CRITICAL or flash failure, then re-verified",
+            "signed_bundles": "HMAC-SHA256 required" if SIGNING_KEY
+            else "SHA-256 sealed (set HIL_SIGNING_KEY to require HMAC)",
+            "safety_interlocks": "over-temperature / over-output abort as CRITICAL",
+        },
+        "sample_history": station_config["backend"] == "simulator"
+        and os.environ.get("HIL_SEED", "1") != "0",
     }
 
 
@@ -206,10 +371,13 @@ def presets() -> dict:
 @app.post("/api/baseline", dependencies=AUTH)
 def baseline(req: DeployRequest) -> dict:
     bundle = _seal(FirmwareBundle(req.version, req.params, req.notes))
+    _ensure_build(bundle, req.triggered_by)
     try:
-        run = manager.establish_baseline(bundle, _suite(req.suite))
+        run = manager.establish_baseline(bundle, _suite(req.suite),
+                                         triggered_by=req.triggered_by)
     except RuntimeError as exc:
         raise HTTPException(422, str(exc)) from exc
+    _sync("baseline_established", req.version, run.run_id)
     return {"run": run.to_dict(), "state": _state()}
 
 
@@ -217,10 +385,14 @@ def baseline(req: DeployRequest) -> dict:
 def deploy(req: DeployRequest) -> dict:
     """Deploy a candidate build; auto-rolls back on any regression."""
     bundle = _seal(FirmwareBundle(req.version, req.params, req.notes))
+    _ensure_build(bundle, req.triggered_by)
     try:
-        return _outcome(manager.deploy(bundle, _suite(req.suite)))
+        outcome = manager.deploy(bundle, _suite(req.suite),
+                                 triggered_by=req.triggered_by)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
+    _sync(outcome.action, req.version, outcome.run.run_id)
+    return _outcome(outcome)
 
 
 @app.post("/api/deploy-preset/{version}", dependencies=AUTH)
@@ -230,13 +402,18 @@ def deploy_preset(version: str, suite: str | None = None) -> dict:
     bundle = _seal(load_firmware(PRESETS[version]))  # trusted server-side presets
     suite_obj = _suite(suite)
     if version == "v1.0.0":
+        _ensure_build(bundle)
         run = manager.establish_baseline(bundle, suite_obj)
+        _sync("baseline_established", version, run.run_id)
         return {"action": "baseline_established", "active_version": version,
                 "run": run.to_dict(), "verification_run": None, "state": _state()}
+    _ensure_build(bundle)
     try:
-        return _outcome(manager.deploy(bundle, suite_obj))
+        outcome = manager.deploy(bundle, suite_obj)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
+    _sync(outcome.action, version, outcome.run.run_id)
+    return _outcome(outcome)
 
 
 @app.post("/api/demo", dependencies=AUTH)
@@ -245,11 +422,15 @@ def demo() -> dict:
     store.reset()
     suite_obj = load_suite(SUITE_PATH)
     steps = []
+    _ensure_build(load_firmware(PRESETS["v1.0.0"]))
     run = manager.establish_baseline(load_firmware(PRESETS["v1.0.0"]), suite_obj)
+    _sync("baseline_established", "v1.0.0", run.run_id)
     steps.append({"step": "baseline", "action": "baseline_established",
                   "active_version": "v1.0.0", "run": run.to_dict()})
     for version in ("v1.1.0", "v1.1.1"):
+        _ensure_build(load_firmware(PRESETS[version]))
         outcome = manager.deploy(load_firmware(PRESETS[version]), suite_obj)
+        _sync(outcome.action, version, outcome.run.run_id)
         steps.append({"step": f"deploy_{version}", **_outcome(outcome)})
     return {"steps": steps, "state": _state(),
             "audit": store.audit_log(20), "history": store.history(20)}
@@ -258,9 +439,12 @@ def demo() -> dict:
 @app.post("/api/rollback", dependencies=AUTH)
 def rollback() -> dict:
     try:
-        return _outcome(manager.manual_rollback(load_suite(SUITE_PATH)))
+        outcome = manager.manual_rollback(load_suite(SUITE_PATH),
+                                          triggered_by="console")
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
+    _sync("manual_rollback", outcome.active_version, outcome.run.run_id)
+    return _outcome(outcome)
 
 
 @app.post("/api/reset", dependencies=AUTH)

@@ -1,4 +1,4 @@
-"""SQLite persistence: runs, deployments and an append-only audit log."""
+"""SQLite persistence: builds registry, runs, deployments, audit log."""
 from __future__ import annotations
 
 import json
@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS kv (
 CREATE TABLE IF NOT EXISTS baselines (
     suite TEXT PRIMARY KEY, firmware_version TEXT, payload TEXT, at REAL
 );
+CREATE TABLE IF NOT EXISTS builds (
+    version TEXT PRIMARY KEY, status TEXT, registered_at REAL, payload TEXT
+);
 """
 
 
@@ -38,6 +41,11 @@ class Store:
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(deployments)")}
+        for col, ddl in (("triggered_by", "TEXT"), ("duration_s", "REAL"),
+                         ("candidate_version", "TEXT")):
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE deployments ADD COLUMN {col} {ddl}")
         self._conn.commit()
 
     def save_run(self, run: RunResult) -> None:
@@ -66,10 +74,11 @@ class Store:
         ).fetchall()
         return [json.loads(r["payload"]) for r in rows]
 
-    def save_baseline(self, suite: str, version: str, payload: dict) -> None:
+    def save_baseline(self, suite: str, version: str, payload: dict,
+                      at: float | None = None) -> None:
         self._conn.execute(
             "INSERT OR REPLACE INTO baselines VALUES (?,?,?,?)",
-            (suite, version, json.dumps(payload), time.time()),
+            (suite, version, json.dumps(payload), at if at is not None else time.time()),
         )
         self._conn.commit()
 
@@ -79,32 +88,59 @@ class Store:
         ).fetchone()
         return (row["firmware_version"], json.loads(row["payload"])) if row else None
 
-    def record_deployment(self, version: str, action: str, reason: str) -> None:
+    def record_deployment(self, version: str, action: str, reason: str,
+                          at: float | None = None, triggered_by: str | None = None,
+                          duration_s: float | None = None,
+                          candidate_version: str | None = None) -> None:
+        at = at if at is not None else time.time()
         self._conn.execute(
-            "INSERT INTO deployments (version, action, reason, at) VALUES (?,?,?,?)",
-            (version, action, reason, time.time()),
+            "INSERT INTO deployments (version, action, reason, at, triggered_by,"
+            " duration_s, candidate_version) VALUES (?,?,?,?,?,?,?)",
+            (version, action, reason, at, triggered_by, duration_s, candidate_version),
         )
-        self.audit(f"deployment:{action}", f"{version} — {reason}")
+        self.audit(f"deployment:{action}", f"{version} — {reason}", at=at)
         self._conn.commit()
 
     def deployments(self, limit: int = 20) -> list[dict]:
         rows = self._conn.execute(
-            "SELECT version, action, reason, at FROM deployments ORDER BY id DESC LIMIT ?",
+            "SELECT version, action, reason, at, triggered_by, duration_s,"
+            " candidate_version FROM deployments ORDER BY at DESC, id DESC LIMIT ?",
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def audit(self, event: str, detail: str) -> None:
+    def audit(self, event: str, detail: str, at: float | None = None) -> None:
         self._conn.execute(
-            "INSERT INTO audit (event, detail, at) VALUES (?,?,?)", (event, detail, time.time())
+            "INSERT INTO audit (event, detail, at) VALUES (?,?,?)",
+            (event, detail, at if at is not None else time.time()),
         )
         self._conn.commit()
 
     def audit_log(self, limit: int = 50) -> list[dict]:
         rows = self._conn.execute(
-            "SELECT event, detail, at FROM audit ORDER BY id DESC LIMIT ?", (limit,)
+            "SELECT event, detail, at FROM audit ORDER BY at DESC, id DESC LIMIT ?",
+            (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- builds registry ---------------------------------------------------
+    def save_build(self, build: dict) -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO builds VALUES (?,?,?,?)",
+            (build["version"], build.get("status", "candidate"),
+             build.get("registered_at", time.time()), json.dumps(build)),
+        )
+        self._conn.commit()
+
+    def get_build(self, version: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT payload FROM builds WHERE version=?", (version,)).fetchone()
+        return json.loads(row["payload"]) if row else None
+
+    def list_builds(self) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT payload FROM builds ORDER BY registered_at DESC").fetchall()
+        return [json.loads(r["payload"]) for r in rows]
 
 
     # -- kv + reset (same interface as MongoStore / MemoryStore) ----------
@@ -117,6 +153,6 @@ class Store:
         self._conn.commit()
 
     def reset(self) -> None:
-        for table in ("runs", "deployments", "audit", "baselines", "kv"):
+        for table in ("runs", "deployments", "audit", "baselines", "kv", "builds"):
             self._conn.execute(f"DELETE FROM {table}")
         self._conn.commit()

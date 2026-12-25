@@ -1,12 +1,11 @@
-"""MongoDB persistence (production) + in-memory store (instant demo mode).
+"""MongoDB persistence (production) + in-memory store (ephemeral stations).
 
 Both implement the exact same interface as the SQLite `Store`, so the
 deployment manager, runner and API never know which backend is underneath:
 
 - Production / Vercel : set MONGODB_URI (MongoDB Atlas) -> MongoStore
-- No database yet     : MemoryStore, so a recruiter clicking the live link
-                        gets a fully working demo immediately, and data
-                        becomes persistent the moment Atlas is connected.
+- No database yet     : MemoryStore, so the console works immediately and
+                        data becomes persistent the moment Atlas is connected.
 - Local CLI / station : SQLite Store (see store.py)
 """
 from __future__ import annotations
@@ -18,9 +17,9 @@ from .models import RunResult
 
 
 class MemoryStore:
-    """Process-local store. Perfect for serverless demo mode."""
+    """Process-local store for ephemeral / serverless deployments."""
 
-    backend = "memory-demo"
+    backend = "memory"
 
     def __init__(self) -> None:
         self._runs: dict[str, dict] = {}
@@ -29,6 +28,7 @@ class MemoryStore:
         self._deployments: list[dict] = []
         self._audit: list[dict] = []
         self._kv: dict[str, Any] = {}
+        self._builds: dict[str, dict] = {}
 
     def save_run(self, run: RunResult) -> None:
         if run.run_id not in self._runs:
@@ -36,39 +36,56 @@ class MemoryStore:
         self._runs[run.run_id] = run.to_dict()
 
     def history(self, limit: int = 20) -> list[dict]:
-        out = []
-        for run_id in reversed(self._run_order[-limit:]):
-            r = self._runs[run_id]
-            out.append({k: r[k] for k in
-                        ("run_id", "suite", "firmware_version", "status",
-                         "passed", "failed", "started_at")})
-        return out
+        runs = sorted(self._runs.values(), key=lambda r: r["started_at"], reverse=True)
+        return [{k: r[k] for k in
+                 ("run_id", "suite", "firmware_version", "status",
+                  "passed", "failed", "started_at")} for r in runs[:limit]]
 
     def get_run(self, run_id: str) -> dict | None:
         return self._runs.get(run_id)
 
     def all_runs(self, limit: int = 100) -> list[dict]:
-        return [self._runs[r] for r in reversed(self._run_order[-limit:])]
+        runs = sorted(self._runs.values(), key=lambda r: r["started_at"], reverse=True)
+        return runs[:limit]
 
-    def save_baseline(self, suite: str, version: str, payload: dict) -> None:
+    def save_baseline(self, suite: str, version: str, payload: dict,
+                      at: float | None = None) -> None:
         self._baselines[suite] = (version, payload)
 
     def get_baseline(self, suite: str) -> tuple[str, dict] | None:
         return self._baselines.get(suite)
 
-    def record_deployment(self, version: str, action: str, reason: str) -> None:
+    def record_deployment(self, version: str, action: str, reason: str,
+                          at: float | None = None, triggered_by: str | None = None,
+                          duration_s: float | None = None,
+                          candidate_version: str | None = None) -> None:
+        at = at if at is not None else time.time()
         self._deployments.append(
-            {"version": version, "action": action, "reason": reason, "at": time.time()})
-        self.audit(f"deployment:{action}", f"{version} — {reason}")
+            {"version": version, "action": action, "reason": reason, "at": at,
+             "triggered_by": triggered_by, "duration_s": duration_s,
+             "candidate_version": candidate_version})
+        self.audit(f"deployment:{action}", f"{version} — {reason}", at=at)
 
     def deployments(self, limit: int = 20) -> list[dict]:
-        return list(reversed(self._deployments[-limit:]))
+        return sorted(self._deployments, key=lambda d: d["at"], reverse=True)[:limit]
 
-    def audit(self, event: str, detail: str) -> None:
-        self._audit.append({"event": event, "detail": detail, "at": time.time()})
+    def audit(self, event: str, detail: str, at: float | None = None) -> None:
+        self._audit.append({"event": event, "detail": detail,
+                            "at": at if at is not None else time.time()})
 
     def audit_log(self, limit: int = 50) -> list[dict]:
-        return list(reversed(self._audit[-limit:]))
+        return sorted(self._audit, key=lambda a: a["at"], reverse=True)[:limit]
+
+    def save_build(self, build: dict) -> None:
+        self._builds[build["version"]] = dict(build)
+
+    def get_build(self, version: str) -> dict | None:
+        build = self._builds.get(version)
+        return dict(build) if build else None
+
+    def list_builds(self) -> list[dict]:
+        return [dict(b) for b in sorted(
+            self._builds.values(), key=lambda b: b.get("registered_at", 0), reverse=True)]
 
     def get_kv(self, key: str) -> Any:
         return self._kv.get(key)
@@ -121,10 +138,12 @@ class MongoStore:
     def all_runs(self, limit: int = 100) -> list[dict]:
         return list(self._db.runs.find({}, {"_id": 0}).sort("started_at", -1).limit(limit))
 
-    def save_baseline(self, suite: str, version: str, payload: dict) -> None:
+    def save_baseline(self, suite: str, version: str, payload: dict,
+                      at: float | None = None) -> None:
         self._db.baselines.replace_one(
             {"suite": suite},
-            {"suite": suite, "firmware_version": version, "payload": payload, "at": time.time()},
+            {"suite": suite, "firmware_version": version, "payload": payload,
+             "at": at if at is not None else time.time()},
             upsert=True,
         )
 
@@ -132,16 +151,33 @@ class MongoStore:
         doc = self._db.baselines.find_one({"suite": suite}, {"_id": 0})
         return (doc["firmware_version"], doc["payload"]) if doc else None
 
-    def record_deployment(self, version: str, action: str, reason: str) -> None:
+    def record_deployment(self, version: str, action: str, reason: str,
+                          at: float | None = None, triggered_by: str | None = None,
+                          duration_s: float | None = None,
+                          candidate_version: str | None = None) -> None:
+        at = at if at is not None else time.time()
         self._db.deployments.insert_one(
-            {"version": version, "action": action, "reason": reason, "at": time.time()})
-        self.audit(f"deployment:{action}", f"{version} — {reason}")
+            {"version": version, "action": action, "reason": reason, "at": at,
+             "triggered_by": triggered_by, "duration_s": duration_s,
+             "candidate_version": candidate_version})
+        self.audit(f"deployment:{action}", f"{version} — {reason}", at=at)
 
     def deployments(self, limit: int = 20) -> list[dict]:
         return list(self._db.deployments.find({}, {"_id": 0}).sort("at", -1).limit(limit))
 
-    def audit(self, event: str, detail: str) -> None:
-        self._db.audit.insert_one({"event": event, "detail": detail, "at": time.time()})
+    def audit(self, event: str, detail: str, at: float | None = None) -> None:
+        self._db.audit.insert_one(
+            {"event": event, "detail": detail,
+             "at": at if at is not None else time.time()})
+
+    def save_build(self, build: dict) -> None:
+        self._db.builds.replace_one({"version": build["version"]}, dict(build), upsert=True)
+
+    def get_build(self, version: str) -> dict | None:
+        return self._db.builds.find_one({"version": version}, {"_id": 0})
+
+    def list_builds(self) -> list[dict]:
+        return list(self._db.builds.find({}, {"_id": 0}).sort("registered_at", -1))
 
     def audit_log(self, limit: int = 50) -> list[dict]:
         return list(self._db.audit.find({}, {"_id": 0}).sort("at", -1).limit(limit))
@@ -154,5 +190,5 @@ class MongoStore:
         self._db.state.replace_one({"key": key}, {"key": key, "value": value}, upsert=True)
 
     def reset(self) -> None:
-        for name in ("runs", "baselines", "deployments", "audit", "state"):
+        for name in ("runs", "baselines", "deployments", "audit", "state", "builds"):
             self._db[name].delete_many({})
