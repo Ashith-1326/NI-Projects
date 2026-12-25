@@ -1,0 +1,147 @@
+{
+  "cases": [
+    {
+      "amplitude": 2.0,
+      "assertions": [
+        {
+          "critical": true,
+          "max_delta_pct": 3.0,
+          "max_value": 2.1,
+          "metric": "steady_state",
+          "min_value": 1.9
+        },
+        {
+          "max_delta_pct": 25.0,
+          "max_value": 0.35,
+          "metric": "settling_time_s"
+        },
+        {
+          "max_value": 10.0,
+          "metric": "overshoot_pct"
+        }
+      ],
+      "duration_s": 0.5,
+      "id": "step_response_2v",
+      "name": "2V step: steady-state accuracy + settling",
+      "retries": 1,
+      "sample_rate_hz": 1000,
+      "stimulus": "step",
+      "tags": [
+        "critical",
+        "control-loop"
+      ]
+    },
+    {
+      "amplitude": 5.0,
+      "assertions": [
+        {
+          "critical": true,
+          "max_delta_pct": 3.0,
+          "max_value": 5.25,
+          "metric": "steady_state",
+          "min_value": 4.75
+        },
+        {
+          "critical": true,
+          "max_value": 5.0,
+          "metric": "steady_state_error_pct"
+        }
+      ],
+      "duration_s": 0.5,
+      "id": "step_response_5v",
+      "name": "5V step: gain accuracy at operating point",
+      "sample_rate_hz": 1000,
+      "stimulus": "step",
+      "tags": [
+        "critical",
+        "gain"
+      ]
+    },
+    {
+      "amplitude": 1.0,
+      "assertions": [
+        {
+          "max_delta_pct": 12.0,
+          "max_value": 0.32,
+          "metric": "rms",
+          "min_value": 0.15
+        },
+        {
+          "max_value": 11.0,
+          "metric": "freq_est_hz",
+          "min_value": 9.0
+        }
+      ],
+      "duration_s": 1.0,
+      "frequency_hz": 10.0,
+      "id": "sine_tracking_10hz",
+      "name": "10Hz sine tracking: bandwidth regression check",
+      "sample_rate_hz": 1000,
+      "stimulus": "sine",
+      "tags": [
+        "bandwidth"
+      ]
+    },
+    {
+      "amplitude": 0.0,
+      "assertions": [
+        {
+          "critical": true,
+          "max_value": 0.02,
+          "metric": "steady_state",
+          "min_value": -0.02
+        }
+      ],
+      "duration_s": 0.3,
+      "id": "zero_offset_check",
+      "name": "Zero-input offset (sensor front-end drift)",
+      "sample_rate_hz": 1000,
+      "stimulus": "dc",
+      "tags": [
+        "critical",
+        "offset"
+      ]
+    },
+    {
+      "amplitude": 1.0,
+      "assertions": [
+        {
+          "critical": true,
+          "max_delta_pct": 60.0,
+          "max_value": 0.006,
+          "metric": "steady_state_std"
+        }
+      ],
+      "duration_s": 0.5,
+      "id": "noise_floor_1v",
+      "name": "Output noise floor at 1V DC",
+      "sample_rate_hz": 1000,
+      "stimulus": "dc",
+      "tags": [
+        "noise"
+      ]
+    },
+    {
+      "amplitude": 8.0,
+      "assertions": [
+        {
+          "critical": true,
+          "max_delta_pct": 3.0,
+          "max_value": 8.4,
+          "metric": "steady_state",
+          "min_value": 7.6
+        }
+      ],
+      "duration_s": 0.5,
+      "id": "saturation_headroom_8v",
+      "name": "8V step: saturation headroom",
+      "sample_rate_hz": 1000,
+      "stimulus": "step",
+      "tags": [
+        "headroom"
+      ]
+    }
+  ],
+  "description": "Regression suite for a motor-drive / power-stage DUT. Critical assertions trigger auto-rollback.",
+  "name": "motor_controller_regression"
+}

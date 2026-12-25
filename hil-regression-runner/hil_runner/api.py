@@ -1,0 +1,208 @@
+"""FastAPI backend — local, Docker and Vercel serverless from one codebase.
+
+Database selection (first match wins):
+  MONGODB_URI set   -> MongoDB Atlas (persistent, production)
+  HIL_DB set        -> SQLite file (local station)
+  neither           -> in-memory demo store (live link works instantly)
+
+Frontend: public/ is served by Vercel's CDN in production and by this app
+locally, so `hil-runner serve` gives the full product on one port.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .core.deployment import DeploymentManager
+from .core.loader import load_firmware, load_suite
+from .core.models import FirmwareBundle
+from .hardware.simulator import SimulatedDAQ
+
+ROOT = Path(__file__).resolve().parent.parent
+SUITE_PATH = os.environ.get("HIL_SUITE", str(ROOT / "examples/suites/motor_controller.json"))
+PRESETS = {
+    "v1.0.0": ROOT / "examples/firmware/v1.0.0.json",
+    "v1.1.0": ROOT / "examples/firmware/v1.1.0-regressed.json",
+    "v1.1.1": ROOT / "examples/firmware/v1.1.1.json",
+}
+
+
+def _make_store():
+    uri = os.environ.get("MONGODB_URI", "").strip()
+    if uri:
+        from .core.mongo_store import MongoStore
+        return MongoStore(uri, os.environ.get("MONGODB_DB", "hil_runner"))
+    if os.environ.get("HIL_DB"):
+        from .core.store import Store
+        return Store(os.environ["HIL_DB"])
+    from .core.mongo_store import MemoryStore
+    return MemoryStore()
+
+
+store = _make_store()
+dut = SimulatedDAQ()
+manager = DeploymentManager(dut, store)  # state in DB: serverless-safe
+
+app = FastAPI(title="HIL Regression Runner", version=__version__,
+              docs_url="/api/docs", openapi_url="/api/openapi.json",
+              description="Hardware-in-the-Loop regression gate with automatic rollback.")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"],
+                   allow_headers=["*"])
+
+
+class DeployRequest(BaseModel):
+    version: str = Field(min_length=1, max_length=40)
+    params: dict[str, float] = {}
+    notes: str = ""
+
+
+def _state() -> dict:
+    lkg = manager.last_known_good()
+    baseline = store.get_baseline(load_suite(SUITE_PATH).name)
+    return {
+        "active_firmware": dut.current_version(),
+        "last_known_good": lkg.version if lkg else None,
+        "baseline_version": baseline[0] if baseline else None,
+        "database": getattr(store, "backend", "unknown"),
+        "dut": dut.health(),
+        "runs": len(store.history(100)),
+        "deployments": len(store.deployments(100)),
+    }
+
+
+def _outcome(outcome) -> dict:
+    return {
+        "action": outcome.action,
+        "candidate_version": outcome.candidate_version,
+        "active_version": outcome.active_version,
+        "reason": outcome.reason,
+        "run": outcome.run.to_dict(),
+        "verification_run": outcome.verification_run.to_dict()
+        if outcome.verification_run else None,
+        "state": _state(),
+    }
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {"status": "ok", "version": __version__, **_state()}
+
+
+@app.get("/api/state")
+def state() -> dict:
+    return _state()
+
+
+@app.get("/api/suite")
+def suite() -> dict:
+    s = load_suite(SUITE_PATH)
+    return {"name": s.name, "description": s.description,
+            "cases": [{"id": c.id, "name": c.name, "stimulus": c.stimulus,
+                       "amplitude": c.amplitude, "tags": c.tags} for c in s.cases]}
+
+
+@app.get("/api/presets")
+def presets() -> dict:
+    return {v: load_firmware(p).to_dict() for v, p in PRESETS.items()}
+
+
+@app.post("/api/baseline")
+def baseline(req: DeployRequest) -> dict:
+    bundle = FirmwareBundle(req.version, req.params, req.notes).seal()
+    try:
+        run = manager.establish_baseline(bundle, load_suite(SUITE_PATH))
+    except RuntimeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"run": run.to_dict(), "state": _state()}
+
+
+@app.post("/api/deploy")
+def deploy(req: DeployRequest) -> dict:
+    """Deploy a candidate build; auto-rolls back on any regression."""
+    bundle = FirmwareBundle(req.version, req.params, req.notes).seal()
+    try:
+        return _outcome(manager.deploy(bundle, load_suite(SUITE_PATH)))
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/deploy-preset/{version}")
+def deploy_preset(version: str) -> dict:
+    if version not in PRESETS:
+        raise HTTPException(404, f"unknown preset {version}")
+    bundle = load_firmware(PRESETS[version])
+    suite_obj = load_suite(SUITE_PATH)
+    if version == "v1.0.0":
+        run = manager.establish_baseline(bundle, suite_obj)
+        return {"action": "baseline_established", "active_version": version,
+                "run": run.to_dict(), "verification_run": None, "state": _state()}
+    try:
+        return _outcome(manager.deploy(bundle, suite_obj))
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/demo")
+def demo() -> dict:
+    """The full story in one call: baseline -> regressed -> rollback -> fixed."""
+    store.reset()
+    suite_obj = load_suite(SUITE_PATH)
+    steps = []
+    run = manager.establish_baseline(load_firmware(PRESETS["v1.0.0"]), suite_obj)
+    steps.append({"step": "baseline", "action": "baseline_established",
+                  "active_version": "v1.0.0", "run": run.to_dict()})
+    for version in ("v1.1.0", "v1.1.1"):
+        outcome = manager.deploy(load_firmware(PRESETS[version]), suite_obj)
+        steps.append({"step": f"deploy_{version}", **_outcome(outcome)})
+    return {"steps": steps, "state": _state(),
+            "audit": store.audit_log(20), "history": store.history(20)}
+
+
+@app.post("/api/rollback")
+def rollback() -> dict:
+    try:
+        return _outcome(manager.manual_rollback(load_suite(SUITE_PATH)))
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/reset")
+def reset() -> dict:
+    store.reset()
+    return {"status": "reset", "state": _state()}
+
+
+@app.get("/api/runs")
+def runs(limit: int = 20) -> list[dict]:
+    return store.history(limit)
+
+
+@app.get("/api/runs/{run_id}")
+def get_run(run_id: str) -> dict:
+    run = store.get_run(run_id)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    return run
+
+
+@app.get("/api/deployments")
+def deployments() -> list[dict]:
+    return store.deployments()
+
+
+@app.get("/api/audit")
+def audit() -> list[dict]:
+    return store.audit_log()
+
+
+# Local/Docker: serve the frontend from the same process.
+# On Vercel, public/ is served by the CDN and only /api/* reaches this app.
+_public = ROOT / "public"
+if _public.exists() and not os.environ.get("VERCEL"):
+    app.mount("/", StaticFiles(directory=_public, html=True), name="frontend")

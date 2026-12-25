@@ -1,0 +1,166 @@
+"""End-to-end and unit tests. Run: python -m pytest"""
+from pathlib import Path
+
+import pytest
+
+from hil_runner.core.deployment import DeploymentManager
+from hil_runner.core.loader import load_firmware, load_suite
+from hil_runner.core.metrics import compute_metrics
+from hil_runner.core.models import FirmwareBundle, Severity
+from hil_runner.core.regression import evaluate
+from hil_runner.core.report import html_report, junit_xml
+from hil_runner.core.runner import Runner
+from hil_runner.core.store import Store
+from hil_runner.hardware.simulator import SimulatedDAQ
+
+ROOT = Path(__file__).resolve().parent.parent
+SUITE = ROOT / "examples/suites/motor_controller.json"
+
+
+def bundle(version, **params):
+    base = {"gain": 1.0, "offset": 0.001, "time_constant_s": 0.05,
+            "noise_std": 0.002, "saturation": 10.0, "temperature_c": 42.0}
+    return FirmwareBundle(version, {**base, **params}).seal()
+
+
+def manager(tmp_path):
+    return DeploymentManager(SimulatedDAQ(), Store(tmp_path / "t.db"), tmp_path / "state.json")
+
+
+# --- metrics ---------------------------------------------------------------
+def test_metrics_on_known_signal():
+    m = compute_metrics([2.0] * 1000, 1000, target=2.0)
+    assert m["steady_state"] == pytest.approx(2.0)
+    assert m["std"] == pytest.approx(0.0, abs=1e-9)
+    assert m["steady_state_error_pct"] == pytest.approx(0.0)
+
+
+# --- simulator / safety ----------------------------------------------------
+def test_checksum_tampering_refused():
+    dut = SimulatedDAQ()
+    bad = bundle("v9")
+    bad.params["gain"] = 2.0  # tamper after sealing
+    with pytest.raises(ValueError, match="checksum"):
+        dut.load_firmware(bad)
+
+
+def test_over_temperature_interlock(tmp_path):
+    suite = load_suite(SUITE)
+    dut = SimulatedDAQ()
+    dut.load_firmware(bundle("hot", temperature_c=120.0))
+    run = Runner(dut).run_suite(suite)
+    assert run.status.value == "ABORTED_SAFETY"
+    assert run.has_critical
+
+
+def test_deterministic_captures():
+    suite = load_suite(SUITE)
+    dut = SimulatedDAQ()
+    dut.load_firmware(bundle("v1"))
+    a = dut.run_stimulus(suite.cases[0], seed=123)
+    b = dut.run_stimulus(suite.cases[0], seed=123)
+    assert a == b
+
+
+# --- regression detection --------------------------------------------------
+def test_baseline_drift_caught_even_when_in_spec():
+    suite = load_suite(SUITE)
+    case = suite.cases[0]  # steady_state 1.9..2.1, max 3% drift
+    severity, failures, _ = evaluate(case, {"steady_state": 2.09, "settling_time_s": 0.2,
+                                            "overshoot_pct": 0.0},
+                                     {"steady_state": 2.0, "settling_time_s": 0.2})
+    assert severity is Severity.CRITICAL
+    assert any("regressed" in f for f in failures)
+
+
+# --- the headline flow: deploy -> regress -> auto-rollback -> promote ------
+def test_auto_rollback_on_regressed_firmware(tmp_path):
+    mgr = manager(tmp_path)
+    suite = load_suite(SUITE)
+    mgr.establish_baseline(load_firmware(ROOT / "examples/firmware/v1.0.0.json"), suite)
+
+    outcome = mgr.deploy(load_firmware(ROOT / "examples/firmware/v1.1.0-regressed.json"), suite)
+    assert outcome.action == "rolled_back"
+    assert outcome.active_version == "v1.0.0"
+    assert outcome.run.has_critical
+    assert outcome.verification_run is not None and not outcome.verification_run.failed
+    assert mgr.dut.current_version() == "v1.0.0"
+    assert mgr.last_known_good().version == "v1.0.0"
+
+
+def test_good_firmware_is_promoted(tmp_path):
+    mgr = manager(tmp_path)
+    suite = load_suite(SUITE)
+    mgr.establish_baseline(load_firmware(ROOT / "examples/firmware/v1.0.0.json"), suite)
+    outcome = mgr.deploy(load_firmware(ROOT / "examples/firmware/v1.1.1.json"), suite)
+    assert outcome.action == "promoted"
+    assert mgr.last_known_good().version == "v1.1.1"
+
+
+def test_failing_build_cannot_become_baseline(tmp_path):
+    mgr = manager(tmp_path)
+    with pytest.raises(RuntimeError, match="refusing to bless"):
+        mgr.establish_baseline(
+            load_firmware(ROOT / "examples/firmware/v1.1.0-regressed.json"), load_suite(SUITE))
+
+
+def test_deploy_without_baseline_rejected(tmp_path):
+    mgr = manager(tmp_path)
+    with pytest.raises(RuntimeError, match="no golden baseline"):
+        mgr.deploy(bundle("v1"), load_suite(SUITE))
+
+
+# --- reporting / persistence ----------------------------------------------
+def test_reports_and_history(tmp_path):
+    mgr = manager(tmp_path)
+    suite = load_suite(SUITE)
+    run = mgr.establish_baseline(bundle("v1.0.0"), suite)
+    assert "Regression Report" in html_report(run)
+    assert "<testsuite" in junit_xml(run)
+    assert mgr.store.history()[0]["firmware_version"] == "v1.0.0"
+    assert mgr.store.audit_log()
+
+
+# --- full-stack: Mongo/memory store interface + API ------------------------
+def test_memory_store_full_rollback_flow():
+    from hil_runner.core.mongo_store import MemoryStore
+    mgr = DeploymentManager(SimulatedDAQ(), MemoryStore())  # no state file: serverless mode
+    suite = load_suite(SUITE)
+    mgr.establish_baseline(load_firmware(ROOT / "examples/firmware/v1.0.0.json"), suite)
+    outcome = mgr.deploy(load_firmware(ROOT / "examples/firmware/v1.1.0-regressed.json"), suite)
+    assert outcome.action == "rolled_back"
+    assert mgr.last_known_good().version == "v1.0.0"
+    assert mgr.store.backend == "memory-demo"
+    assert len(mgr.store.history()) == 3  # baseline + failed deploy + verification
+    mgr.store.reset()
+    assert mgr.store.history() == [] and mgr.last_known_good() is None
+
+
+def test_mongo_store_interface_matches():
+    # The Mongo store must expose the same interface the manager depends on,
+    # without needing a live Atlas cluster in CI.
+    from hil_runner.core.mongo_store import MemoryStore, MongoStore
+    for method in ("save_run", "history", "get_run", "save_baseline", "get_baseline",
+                   "record_deployment", "deployments", "audit", "audit_log",
+                   "get_kv", "set_kv", "reset"):
+        assert callable(getattr(MongoStore, method)), method
+        assert callable(getattr(MemoryStore, method)), method
+
+
+def test_api_demo_endpoint():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from hil_runner.api import app
+    client = TestClient(app)
+    assert client.get("/api/health").json()["status"] == "ok"
+    demo = client.post("/api/demo").json()
+    actions = [s["action"] for s in demo["steps"]]
+    assert actions == ["baseline_established", "rolled_back", "promoted"]
+    assert demo["state"]["last_known_good"] == "v1.1.1"
+    custom = client.post("/api/deploy", json={
+        "version": "v9.9.9", "params": {"gain": 1.25, "offset": 0.05,
+        "time_constant_s": 0.09, "noise_std": 0.01, "saturation": 10.0,
+        "temperature_c": 42.0}}).json()
+    assert custom["action"] == "rolled_back"

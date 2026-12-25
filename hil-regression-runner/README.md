@@ -1,0 +1,214 @@
+# Hardware-in-the-Loop (HIL) Regression Runner with Auto-Rollback
+
+A production-style test-automation system that deploys firmware/config builds to a
+Device Under Test (DUT), runs a hardware-in-the-loop regression suite against it,
+detects regressions **before** they ship, and **automatically rolls back** to the
+last-known-good build — then re-verifies the rollback and records the whole incident
+in an audit log.
+
+Built for the NI / Emerson test & measurement world: it mirrors how NI TestStand /
+VeriStand + DAQmx stations work, with a hardware abstraction layer so the exact same
+runner works on a laptop simulator today and a real NI PXI/cDAQ station tomorrow.
+
+## The 60-second demo
+
+```bash
+git clone <this-repo> && cd hil-regression-runner
+python -m hil_runner.cli demo        # no dependencies, Python 3.11+ stdlib only
+```
+
+What happens:
+
+1. **Golden baseline** — known-good firmware `v1.0.0` is flashed and the 6-case
+   motor-controller regression suite passes. Its metrics become the golden baseline.
+2. **Regressed deploy** — `v1.1.0` (gain drift +18%, offset error, slower loop,
+   5× noise) is deployed. The runner catches it on **all 6 cases**, e.g.
+   `steady_state regressed 21.11% vs baseline (2.0007 → 2.4222, allowed 3%)`.
+3. **Auto-rollback** — the system restores `v1.0.0`, re-runs the suite to verify
+   the station is healthy again, and logs the incident.
+4. **Fixed deploy** — `v1.1.1` passes and is **promoted** to last-known-good.
+
+An HTML report with captured-signal sparklines is written to `hil_report.html`.
+
+## Full-stack web app (frontend + backend + MongoDB)
+
+The same engine ships as a deployable web product — this is the link that goes
+on the resume:
+
+- **Frontend** (`public/`) — dark test-lab dashboard: live deploy pipeline,
+  preset builds, a **custom-build lab** (gain/offset/τ/noise sliders — engineer
+  your own regression and watch the gate catch it), waveform captures per test
+  case, run history and audit timeline.
+- **Backend** (`hil_runner/api.py`) — FastAPI. One codebase runs locally,
+  in Docker, and as a **Vercel serverless function** (`api/index.py`).
+- **Database** — **MongoDB Atlas** via `MONGODB_URI` (runs, baselines,
+  deployments, audit). Without it the app runs in in-memory demo mode, so the
+  live link works instantly and becomes persistent when Atlas is connected.
+- **Deploy guide:** [docs/DEPLOY.md](docs/DEPLOY.md) — Vercel + Atlas free
+  tiers, ~10 minutes. Share `/?demo=1` to auto-play the full story.
+
+```bash
+docker compose up --build     # full stack + MongoDB → http://localhost:8000
+```
+
+## Why this is more than "run some tests"
+
+| Problem in real HIL testing | How this project solves it |
+|---|---|
+| A build can be *in spec* yet still be a regression | Dual checks: absolute limits **and** % drift vs a golden baseline, with WARN at 70% of the drift budget |
+| Noise makes results flaky / non-reproducible | Deterministic per-case seeds, identical across firmware versions — any delta is a real regression, not noise |
+| Bad build reaches the station / customer | Deploy gate: candidate must pass the full suite or it is auto-rolled-back and the rollback is re-verified |
+| Power loss mid-deploy corrupts state | Last-known-good pointer persisted atomically (write-temp + `os.replace`) |
+| Tampered / corrupted firmware image | SHA-256 sealed bundles; checksum verified in the HAL before flashing |
+| DUT overheats / over-currents during a test | Safety interlocks abort the run (`ABORTED_SAFETY`) and count as critical |
+| "It worked on my bench" | Hardware Abstraction Layer: simulator, NI-DAQmx, and future VeriStand/PXI backends share one interface |
+| CI can't read the results | JUnit XML output + exit codes (`0` promoted, `2` rolled back) for Jenkins / GitHub Actions / Azure DevOps |
+| No traceability | MongoDB (Atlas) / SQLite / in-memory stores behind one interface; append-only audit log |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    CLI[CLI] --> DM[Deployment Manager]
+    API[FastAPI + Dashboard] --> DM
+    DM -->|flash candidate| HAL[Hardware Abstraction Layer]
+    HAL --> SIM[Physics Simulator]
+    HAL --> NI[NI-DAQmx backend<br/>PXI / cDAQ / USB-DAQ]
+    DM --> RUN[Runner: retries, timeouts,<br/>safety aborts, deterministic seeds]
+    RUN --> MET[Metrics: steady-state, settling,<br/>overshoot, RMS, noise floor, freq]
+    MET --> REG[Regression detector<br/>limits + baseline drift]
+    REG -->|pass| PROM[Promote to<br/>last-known-good]
+    REG -->|fail / critical| RB[Auto-rollback +<br/>verification run]
+    DM --> DB[(MongoDB Atlas / SQLite:<br/>runs, deployments, audit)]
+    RUN --> REP[HTML report / JUnit XML]
+```
+
+## Quickstart
+
+```bash
+# Core (stdlib only)
+python -m hil_runner.cli demo
+python -m hil_runner.cli baseline --suite examples/suites/motor_controller.json \
+                                  --firmware examples/firmware/v1.0.0.json
+python -m hil_runner.cli deploy   --suite examples/suites/motor_controller.json \
+                                  --firmware examples/firmware/v1.1.0-regressed.json \
+                                  --report report.html --junit results.xml
+python -m hil_runner.cli history
+
+# REST API + dashboard
+pip install ".[api]"
+python -m hil_runner.cli serve --port 8000     # http://localhost:8000  (/docs for OpenAPI)
+
+# Docker (deployable anywhere)
+docker compose up --build
+
+# Tests + lint
+pip install ".[dev]" && python -m pytest && ruff check hil_runner tests
+```
+
+### API
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | Station + DUT health, active firmware |
+| `POST /api/baseline` | Flash a trusted build, establish the golden baseline |
+| `POST /api/deploy` · `POST /api/deploy-preset/{version}` · `POST /api/demo` | Deploy a candidate; auto-rolls back on any regression |
+| `POST /api/rollback` · `POST /api/reset` | Manual rollback to last-known-good |
+| `GET /api/runs`, `GET /api/runs/{id}` | Run history and full results |
+| `GET /api/deployments`, `GET /api/audit` | Deployment + audit trail |
+| `GET /` | Live dashboard (public/) |
+
+## Writing your own suite
+
+Suites are plain JSON (YAML supported with `pip install ".[yaml]"`). Each case
+defines a stimulus (step / sine / ramp / DC), acquisition settings, and assertions:
+
+```json
+{
+  "id": "step_response_2v",
+  "stimulus": "step", "amplitude": 2.0,
+  "duration_s": 0.5, "sample_rate_hz": 1000,
+  "assertions": [
+    {"metric": "steady_state", "min_value": 1.9, "max_value": 2.1,
+     "max_delta_pct": 3.0, "critical": true},
+    {"metric": "settling_time_s", "max_value": 0.35, "max_delta_pct": 25.0}
+  ]
+}
+```
+
+Metrics available: `mean`, `std`, `rms`, `min`, `max`, `peak_to_peak`,
+`steady_state`, `steady_state_std` (noise floor), `steady_state_error_pct`,
+`settling_time_s`, `overshoot_pct`, `freq_est_hz` (Schmitt-trigger estimator),
+`snr_db`.
+
+## Running on real NI hardware
+
+```bash
+pip install ".[ni]"        # plus NI-DAQmx drivers on the station
+python -m hil_runner.cli --backend ni-daqmx deploy \
+    --suite examples/suites/motor_controller.json \
+    --firmware examples/firmware/v1.1.1.json
+```
+
+The NI backend (`hil_runner/hardware/ni_daqmx.py`) generates the stimulus on an
+analog-output channel and acquires the DUT response on an analog-input channel
+with hardware-timed, finite acquisition — the same pattern used with NI PXI/cDAQ
+modules. Nothing above the HAL changes. In an NI TestStand environment, the CLI
+exit code / JUnit XML drop straight into a sequence step; with VeriStand, the
+HAL is where the stimulus channel mapping would live.
+
+> Honesty note: the simulator and DAQmx adapter are complete and tested in
+> software; validation on physical NI hardware is the next step (see Roadmap).
+
+## Project structure
+
+```
+hil_runner/
+  cli.py               # demo / baseline / deploy / run / history / serve
+  api.py               # FastAPI service + dashboard
+  core/
+    models.py          # firmware bundles (SHA-256 sealed), suites, results
+    metrics.py         # signal metrics from captured time series
+    regression.py      # absolute limits + golden-baseline drift detection
+    runner.py          # execution: retries, timeouts, safety aborts
+    deployment.py      # deploy gate, promotion, auto-rollback state machine
+    store.py           # SQLite store (local station / CLI)
+    mongo_store.py     # MongoDB Atlas store + in-memory demo store
+    report.py          # self-contained HTML report + JUnit XML
+    loader.py          # JSON/YAML suite & firmware loading
+  hardware/
+    base.py            # HAL protocol + safety exception
+    simulator.py       # physics-based DUT (gain/offset/τ/saturation/noise/drift)
+    ni_daqmx.py        # real NI hardware backend
+public/                # dashboard frontend (HTML/CSS/JS, no build step)
+api/index.py           # Vercel serverless entry point
+vercel.json            # /api/* → FastAPI function, public/ → CDN
+examples/              # motor-controller suite + good / regressed / fixed firmware
+tests/                 # 13 tests: metrics, safety, checksum, rollback E2E, API-facing flows
+Dockerfile, docker-compose.yml, .github/workflows/ci.yml, Makefile
+```
+
+## Design decisions worth talking about
+
+- **Stdlib-only core.** Test stations are often locked-down and offline; the core
+  runner has zero dependencies. FastAPI/YAML/DAQmx are optional extras.
+- **Determinism over realism in CI.** Seeded noise means a red build is a real
+  regression. On hardware, the same suite runs against live acquisition.
+- **Rollback is verified, not assumed.** After rolling back, the full suite runs
+  again; a failed verification is recorded as its own incident.
+- **A failing build can never become the baseline.** `establish_baseline` refuses
+  to bless a build that fails any case.
+- **Noise measured in steady state.** Whole-capture std is dominated by the step
+  transient; `steady_state_std` measures the actual noise floor.
+
+## Roadmap
+
+- [ ] Validate NI-DAQmx backend on physical PXI/cDAQ hardware
+- [ ] Parallel multi-DUT execution (one runner per station slot)
+- [ ] Trend charts across runs (drift-over-time / SPC-style control limits)
+- [ ] TestStand sequence adapter + VeriStand channel mapping
+- [ ] Signed firmware bundles (asymmetric signatures beyond SHA-256 checksums)
+
+## License
+
+MIT

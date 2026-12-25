@@ -1,0 +1,400 @@
+"use strict";
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let busy = false;
+let lastRun = null;
+
+/* ── API ─────────────────────────────────────────────────────────────── */
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+  return data;
+}
+const post = (path, body) =>
+  api(path, { method: "POST", body: body ? JSON.stringify(body) : undefined });
+
+/* ── UI helpers ──────────────────────────────────────────────────────── */
+function toast(message, kind = "") {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = message;
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), 5200);
+}
+
+function setBusy(value) {
+  busy = value;
+  $$("button").forEach((b) => (b.disabled = value));
+}
+
+function pipe(step, state) {
+  // state: "active" | "done" | "failed" | "" ; step: name or "reset"
+  if (step === "reset") {
+    $$(".pipe-step").forEach((el) => (el.className = "pipe-step"));
+    return;
+  }
+  const el = document.querySelector(`.pipe-step[data-step="${step}"]`);
+  if (el) el.className = `pipe-step ${state}`;
+}
+
+function verdict(kind, icon, title, sub) {
+  const box = $("#verdict");
+  box.className = `verdict verdict-${kind}`;
+  $("#verdict-icon").textContent = icon;
+  $("#verdict-title").textContent = title;
+  $("#verdict-sub").textContent = sub;
+}
+
+function renderState(state) {
+  if (!state) return;
+  $("#pill-fw").textContent = state.last_known_good || state.active_firmware || "—";
+  $("#st-active").textContent = state.active_firmware || "—";
+  $("#st-lkg").textContent = state.last_known_good || "—";
+  $("#st-baseline").textContent = state.baseline_version || "—";
+  const temp = state.dut?.temperature_c;
+  $("#st-temp").textContent = temp != null ? `${temp.toFixed(0)} °C` : "—";
+  const db = $("#pill-db");
+  db.textContent =
+    state.database === "mongodb" ? "DB: MongoDB Atlas ●" :
+    state.database === "sqlite" ? "DB: SQLite ●" : "DB: demo mode ○";
+  db.title = state.database === "mongodb"
+    ? "Persistent storage on MongoDB Atlas"
+    : "In-memory demo store — set MONGODB_URI for persistent MongoDB Atlas storage";
+}
+
+/* ── Waveforms ───────────────────────────────────────────────────────── */
+function drawWave(canvas, samples, color = "#22d3ee", label = "") {
+  if (!canvas || !samples?.length) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 520;
+  const h = canvas.clientHeight || 110;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  const lo = Math.min(...samples, 0);
+  const hi = Math.max(...samples, 0);
+  const span = hi - lo || 1;
+  const pad = 10;
+  const X = (i) => pad + (i / (samples.length - 1)) * (w - pad * 2);
+  const Y = (v) => h - pad - ((v - lo) / span) * (h - pad * 2);
+
+  ctx.strokeStyle = "rgba(148,197,255,.14)";
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    ctx.beginPath(); ctx.moveTo(0, (h / 4) * i); ctx.lineTo(w, (h / 4) * i); ctx.stroke();
+  }
+  if (lo < 0 && hi > 0) {
+    ctx.strokeStyle = "rgba(148,197,255,.35)";
+    ctx.beginPath(); ctx.moveTo(0, Y(0)); ctx.lineTo(w, Y(0)); ctx.stroke();
+  }
+  // area fill
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, color + "55");
+  grad.addColorStop(1, color + "00");
+  ctx.beginPath();
+  samples.forEach((v, i) => (i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v))));
+  ctx.lineTo(X(samples.length - 1), Y(lo));
+  ctx.lineTo(X(0), Y(lo));
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+  // line
+  ctx.beginPath();
+  samples.forEach((v, i) => (i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v))));
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 7;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "rgba(232,241,252,.75)";
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.fillText(`${hi.toFixed(2)} V`, 6, 13);
+  ctx.fillText(`${lo.toFixed(2)} V`, 6, h - 5);
+  if (label) $("#wave-caption").textContent = label;
+}
+
+const SEV_COLOR = { PASS: "#34d399", WARN: "#fbbf24", FAIL: "#f87171", CRITICAL: "#f87171" };
+const KEY_METRICS = ["steady_state", "settling_time_s", "rms", "steady_state_std", "freq_est_hz"];
+
+function renderRun(run, heading) {
+  lastRun = run;
+  $("#results-sub").textContent =
+    `${heading} · run ${run.run_id} · firmware ${run.firmware_version}` +
+    (run.baseline_version ? ` vs baseline ${run.baseline_version}` : "") +
+    ` · ${run.passed} passed / ${run.failed} failed — click a card to inspect its waveform.`;
+  const wrap = $("#cases");
+  wrap.innerHTML = "";
+  run.cases.forEach((c, idx) => {
+    const card = document.createElement("article");
+    card.className = "case glass";
+    card.style.animationDelay = `${idx * 70}ms`;
+    const metrics = KEY_METRICS.filter((k) => k in c.metrics)
+      .slice(0, 3)
+      .map((k) => `<span>${k} <b>${c.metrics[k].toFixed(4)}</b></span>`)
+      .join("");
+    const issues = [
+      ...c.failures.map((f) => `<li>${f}</li>`),
+      ...c.warnings.map((f) => `<li class="warn">${f}</li>`),
+    ].join("");
+    card.innerHTML = `
+      <div class="case-top"><span class="case-id">${c.case_id}</span>
+        <span class="sev sev-${c.severity}">${c.severity}</span></div>
+      <div class="case-name">${c.name}</div>
+      <canvas height="74"></canvas>
+      <div class="case-metrics">${metrics}</div>
+      ${issues ? `<ul class="failures">${issues}</ul>` : ""}`;
+    card.addEventListener("click", () => selectCase(card, c));
+    wrap.appendChild(card);
+    requestAnimationFrame(() =>
+      drawWave(card.querySelector("canvas"), c.samples_preview, SEV_COLOR[c.severity]));
+  });
+  const first = wrap.querySelector(".case");
+  if (first && run.cases[0]) selectCase(first, run.cases[0], false);
+}
+
+function selectCase(card, c, scroll = true) {
+  $$(".case").forEach((el) => el.classList.remove("selected"));
+  card.classList.add("selected");
+  drawWave($("#hero-wave"), c.samples_preview, SEV_COLOR[c.severity],
+    `${c.case_id} — captured DUT response · ${c.severity}`);
+  if (scroll) $(".console").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+/* ── History & audit ─────────────────────────────────────────────────── */
+async function refreshPanels() {
+  try {
+    const [history, audit] = await Promise.all([api("/api/runs"), api("/api/audit")]);
+    $("#history tbody").innerHTML = history.length
+      ? history.map((r) => `<tr><td>${r.run_id.slice(0, 8)}</td><td>${r.firmware_version}</td>
+          <td class="status-${r.status}">${r.status}</td><td>${r.passed}✓ / ${r.failed}✗</td></tr>`).join("")
+      : `<tr><td colspan="4" class="muted">No runs yet</td></tr>`;
+    $("#audit").innerHTML = audit.length
+      ? audit.slice(0, 14).map((a) => {
+          const cls = a.event.includes("rollback") ? "rollback"
+            : a.event.includes("promoted") ? "promoted" : "";
+          return `<li class="${cls}"><b>${a.event}</b><br>${a.detail}</li>`;
+        }).join("")
+      : `<li class="muted">Every deploy, promotion and rollback is recorded here.</li>`;
+  } catch { /* panels are best-effort */ }
+}
+
+/* ── Flows ───────────────────────────────────────────────────────────── */
+async function ensureBaseline() {
+  const state = await api("/api/state");
+  if (!state.baseline_version) {
+    pipe("baseline", "active");
+    verdict("busy", "◌", "Establishing golden baseline…", "Flashing v1.0.0 and running the suite.");
+    const res = await post("/api/deploy-preset/v1.0.0");
+    renderState(res.state);
+    pipe("baseline", "done");
+    await sleep(450);
+  } else {
+    pipe("baseline", "done");
+  }
+}
+
+function showOutcome(res, candidateLabel) {
+  renderRun(res.run, candidateLabel);
+  renderState(res.state);
+  if (res.action === "promoted") {
+    pipe("gate", "done"); pipe("verdict", "done");
+    verdict("good", "✓", `${res.candidate_version} PROMOTED`,
+      `All ${res.run.passed} cases green vs baseline. Now the last-known-good build.`);
+    toast(`✓ ${res.candidate_version} promoted to last-known-good`, "good");
+  } else if (res.action === "rolled_back") {
+    pipe("gate", "failed"); pipe("verdict", "failed");
+    const verified = res.verification_run && !res.verification_run.failed;
+    verdict("bad", "↩", `REGRESSION CAUGHT — AUTO-ROLLED BACK`,
+      `${res.candidate_version} failed ${res.run.failed}/${res.run.cases.length} cases. ` +
+      `Station restored to ${res.active_version}` +
+      (verified ? " and re-verified green." : "."));
+    toast(`↩ ${res.candidate_version} regressed — rolled back to ${res.active_version}`, "bad");
+  } else if (res.action === "baseline_established") {
+    pipe("baseline", "done"); pipe("deploy", "done"); pipe("gate", "done"); pipe("verdict", "done");
+    verdict("good", "✓", "Golden baseline established",
+      `${res.active_version} passed ${res.run.passed}/${res.run.cases.length} cases. Every future build is judged against it.`);
+    toast("✓ Golden baseline established (v1.0.0)", "good");
+  }
+}
+
+async function deployPreset(version) {
+  if (busy) return;
+  setBusy(true);
+  pipe("reset");
+  try {
+    if (version !== "v1.0.0") await ensureBaseline();
+    pipe("deploy", "active");
+    verdict("busy", "◌", `Deploying ${version}…`,
+      version === "v1.0.0" ? "Flashing known-good build." : "Flashing candidate, then running the regression gate.");
+    await sleep(550);
+    pipe("deploy", "done"); pipe("gate", "active");
+    const res = await post(`/api/deploy-preset/${version}`);
+    await sleep(500);
+    showOutcome(res, `Deploy ${version}`);
+    await refreshPanels();
+    $("#results-section").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) {
+    verdict("bad", "!", "Something went wrong", err.message);
+    toast(err.message, "bad");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function runDemo() {
+  if (busy) return;
+  setBusy(true);
+  try {
+    await post("/api/reset");
+    pipe("reset");
+    toast("▶ Live demo: baseline → regressed build → auto-rollback → fixed build");
+    for (const version of ["v1.0.0", "v1.1.0", "v1.1.1"]) {
+      pipe("reset");
+      if (version !== "v1.0.0") pipe("baseline", "done");
+      pipe("deploy", "active");
+      verdict("busy", "◌",
+        version === "v1.0.0" ? "Step 1 · Establishing golden baseline (v1.0.0)…"
+        : version === "v1.1.0" ? "Step 2 · Deploying v1.1.0 — the regressed build…"
+        : "Step 3 · Deploying v1.1.1 — the fixed build…",
+        "Running the 6-case HIL regression suite.");
+      await sleep(800);
+      pipe("deploy", "done"); pipe("gate", "active");
+      const res = await post(`/api/deploy-preset/${version}`);
+      await sleep(650);
+      showOutcome(res, `Demo · ${version}`);
+      await refreshPanels();
+      await sleep(1900);
+    }
+    verdict("good", "✓", "Demo complete — station is safe",
+      "The bad build never shipped. v1.1.1 is live as last-known-good. Now try the custom-build sliders.");
+    $("#results-section").scrollIntoView({ behavior: "smooth" });
+  } catch (err) {
+    verdict("bad", "!", "Demo failed", err.message);
+    toast(err.message, "bad");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function deployCustom() {
+  if (busy) return;
+  const version = $("#custom-ver").value.trim() || "v2.0.0-custom";
+  const params = {
+    gain: parseFloat($("#s-gain").value),
+    offset: parseFloat($("#s-offset").value),
+    time_constant_s: parseFloat($("#s-tau").value),
+    noise_std: parseFloat($("#s-noise").value),
+    saturation: 10.0,
+    temperature_c: 42.0,
+  };
+  setBusy(true);
+  pipe("reset");
+  try {
+    await ensureBaseline();
+    pipe("deploy", "active");
+    verdict("busy", "◌", `Deploying your build ${version}…`,
+      `gain ${params.gain.toFixed(3)} · offset ${(params.offset * 1000).toFixed(0)} mV · τ ${(params.time_constant_s * 1000).toFixed(0)} ms`);
+    await sleep(550);
+    pipe("deploy", "done"); pipe("gate", "active");
+    const res = await post("/api/deploy", { version, params, notes: "custom build from dashboard" });
+    await sleep(500);
+    showOutcome(res, `Custom build ${version}`);
+    await refreshPanels();
+    $("#results-section").scrollIntoView({ behavior: "smooth" });
+  } catch (err) {
+    verdict("bad", "!", "Deploy failed", err.message);
+    toast(err.message, "bad");
+  } finally {
+    setBusy(false);
+  }
+}
+
+/* ── Wiring ──────────────────────────────────────────────────────────── */
+function bindSliders() {
+  const fmt = {
+    "s-gain": (v) => ["o-gain", v.toFixed(3)],
+    "s-offset": (v) => ["o-offset", `${(v * 1000).toFixed(0)} mV`],
+    "s-tau": (v) => ["o-tau", `${(v * 1000).toFixed(0)} ms`],
+    "s-noise": (v) => ["o-noise", `${(v * 1000).toFixed(1)} mV`],
+  };
+  Object.entries(fmt).forEach(([id, f]) => {
+    const input = document.getElementById(id);
+    const update = () => {
+      const [out, text] = f(parseFloat(input.value));
+      document.getElementById(out).textContent = text;
+    };
+    input.addEventListener("input", update);
+    update();
+  });
+}
+
+function countUp() {
+  $$("[data-count]").forEach((el) => {
+    const target = parseInt(el.dataset.count, 10);
+    const t0 = performance.now();
+    const tick = (t) => {
+      const p = Math.min(1, (t - t0) / 1100);
+      el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3)));
+      if (p < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function init() {
+  bindSliders();
+  countUp();
+  $("#btn-demo").addEventListener("click", runDemo);
+  $("#btn-bad").addEventListener("click", () => deployPreset("v1.1.0"));
+  $$("[data-preset]").forEach((b) =>
+    b.addEventListener("click", () => deployPreset(b.dataset.preset)));
+  $("#btn-custom").addEventListener("click", deployCustom);
+  $("#btn-reset").addEventListener("click", async () => {
+    if (busy) return;
+    await post("/api/reset").catch(() => {});
+    pipe("reset");
+    verdict("idle", "◎", "Station reset", "Run the demo or deploy a build to begin.");
+    $("#cases").innerHTML = "";
+    renderState(await api("/api/state").catch(() => null));
+    refreshPanels();
+    toast("Station reset");
+  });
+  window.addEventListener("resize", () => {
+    if (lastRun?.cases?.[0]) {
+      const sel = $(".case.selected");
+      const idx = sel ? $$(".case").indexOf(sel) : 0;
+      const c = lastRun.cases[idx] || lastRun.cases[0];
+      drawWave($("#hero-wave"), c.samples_preview, SEV_COLOR[c.severity]);
+    }
+  });
+
+  try {
+    const health = await api("/api/health");
+    $("#pill-api").innerHTML = `<i class="dot dot-live"></i>API live`;
+    renderState(health);
+    refreshPanels();
+    if (health.baseline_version) pipe("baseline", "done");
+  } catch {
+    $("#pill-api").innerHTML = `<i class="dot dot-dead"></i>API offline`;
+    verdict("bad", "!", "Backend unreachable",
+      "Start it with: hil-runner serve --port 8000  (or check the Vercel deployment).");
+  }
+  // Shareable autoplay link: /?demo=1 runs the full story on load
+  if (new URLSearchParams(location.search).has("demo")) {
+    setTimeout(runDemo, 600);
+    return;
+  }
+  // Idle waveform so the console never looks dead
+  const idle = Array.from({ length: 120 }, (_, i) =>
+    2 * (1 - Math.exp(-i / 22)) + Math.sin(i / 5) * 0.012);
+  drawWave($("#hero-wave"), idle, "#22d3ee", "Idle — step-response preview · deploy a build for live captures");
+}
+
+document.addEventListener("DOMContentLoaded", init);

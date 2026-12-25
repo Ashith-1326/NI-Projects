@@ -1,0 +1,1 @@
+{"notes":"Known-good production release. Golden baseline.","params":{"gain":1.0,"noise_std":0.002,"offset":0.001,"saturation":10.0,"temperature_c":42.0,"time_constant_s":0.05},"version":"v1.0.0"}

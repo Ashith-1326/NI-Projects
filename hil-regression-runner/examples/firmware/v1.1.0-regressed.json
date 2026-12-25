@@ -1,0 +1,1 @@
+{"notes":"REGRESSED release: gain drift + offset + slower loop + higher noise. Must trigger auto-rollback.","params":{"gain":1.18,"noise_std":0.01,"offset":0.08,"saturation":10.0,"temperature_c":55.0,"time_constant_s":0.09},"version":"v1.1.0"}
