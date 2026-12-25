@@ -213,6 +213,7 @@ canvas{display:block;width:100%}
 .cpk-summary strong{color:var(--text)}
 
 /* Modals + forms */
+[hidden]{display:none !important}
 .modal-backdrop{position:fixed;inset:0;background:rgba(4,6,10,.72);z-index:50;
   display:grid;place-items:center;padding:18px}
 .modal{background:var(--panel);border:1px solid var(--line);border-radius:12px;
