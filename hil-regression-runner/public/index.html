@@ -7,16 +7,13 @@
 <meta name="description" content="Hardware-in-the-Loop regression gate with automatic rollback. Deploy a build, watch the HIL suite catch regressions, and see the station roll itself back to safety.">
 <link rel="stylesheet" href="/styles.css">
 <link rel="manifest" href="/manifest.webmanifest">
-<meta name="theme-color" content="#05080f">
+<meta name="theme-color" content="#121518">
 <meta property="og:title" content="HIL Regression Runner — bad firmware never reaches the station">
 <meta property="og:description" content="Hardware-in-the-Loop regression gate with automatic rollback, Cpk analytics and SPC trends. Try the live demo.">
 <meta property="og:type" content="website">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><polyline points='5,55 30,55 42,20 58,82 68,55 95,55' fill='none' stroke='%2322d3ee' stroke-width='9' stroke-linejoin='round'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><polyline points='5,55 30,55 42,20 58,82 68,55 95,55' fill='none' stroke='%233fb8cc' stroke-width='9' stroke-linejoin='round'/></svg>">
 </head>
 <body>
-<div class="bg-grid" aria-hidden="true"></div>
-<div class="bg-glow" aria-hidden="true"></div>
-
 <header class="nav">
   <a class="brand" href="/">
     <svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><polyline points="5,55 30,55 42,20 58,82 68,55 95,55" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/></svg>
@@ -26,7 +23,7 @@
     <span class="pill" id="pill-api"><i class="dot dot-wait"></i>API</span>
     <span class="pill" id="pill-db">DB: —</span>
     <span class="pill pill-fw">Active firmware <b id="pill-fw">—</b></span>
-    <a class="pill pill-link" href="/api/docs" target="_blank" rel="noopener">API docs ↗</a>
+    <a class="pill pill-link" href="/api/docs" target="_blank" rel="noopener">API docs</a>
   </div>
 </header>
 
@@ -34,14 +31,14 @@
   <!-- ══════════ HERO ══════════ -->
   <section class="hero">
     <div class="hero-copy">
-      <p class="eyebrow">Hardware-in-the-Loop · Test Automation · NI / Emerson style</p>
-      <h1>Bad firmware never<br>reaches the <span class="grad">station.</span></h1>
+      <p class="eyebrow">Hardware-in-the-loop test automation</p>
+      <h1>Bad firmware never<br>reaches the station.</h1>
       <p class="lede">Every build is deployed to the Device Under Test, run through a
         6-case HIL regression suite, and compared against a golden baseline.
-        Regress — and the station <b>rolls itself back</b> to the last-known-good
-        build and re-verifies. Automatically.</p>
+        If it regresses, the station <b>rolls back</b> to the last-known-good
+        build and re-runs the suite to verify.</p>
       <div class="cta-row">
-        <button class="btn btn-primary" id="btn-demo">▶&nbsp; Run the live demo</button>
+        <button class="btn btn-primary" id="btn-demo">Run the live demo</button>
         <button class="btn btn-danger-ghost" id="btn-bad">Deploy the regressed build</button>
       </div>
       <div class="stats">
@@ -54,8 +51,8 @@
 
     <div class="console glass">
       <div class="console-head">
-        <span class="console-title">TEST STATION · PXI / cDAQ (simulated DUT)</span>
-        <span class="live"><i class="dot dot-live"></i>LIVE</span>
+        <span class="console-title">Test station · PXI / cDAQ (simulated DUT)</span>
+        <span class="live"><i class="dot dot-live"></i>Live</span>
       </div>
       <div class="pipeline" id="pipeline">
         <div class="pipe-step" data-step="baseline"><i>1</i><span>Golden<br>baseline</span></div>
@@ -67,7 +64,7 @@
         <div class="pipe-step" data-step="verdict"><i>4</i><span>Promote or<br>roll back</span></div>
       </div>
       <div class="verdict verdict-idle" id="verdict">
-        <div class="verdict-icon" id="verdict-icon">◎</div>
+        <div class="verdict-icon" id="verdict-icon">–</div>
         <div>
           <div class="verdict-title" id="verdict-title">Station ready</div>
           <div class="verdict-sub" id="verdict-sub">Run the demo, deploy a preset, or build your own firmware below.</div>
@@ -86,35 +83,35 @@
 
   <!-- ══════════ CONTROL DECK ══════════ -->
   <section class="section">
-    <h2><span class="sec-num">01</span> Control deck</h2>
-    <p class="sec-sub">Deploy a preset build — or engineer your own regression with the sliders and watch the gate catch it.</p>
+    <h2>Control deck</h2>
+    <p class="sec-sub">Deploy a preset build, or set your own parameters with the sliders and see whether the gate catches it.</p>
     <div class="suite-picker" role="tablist" aria-label="Test suite">
-      <button class="suite-btn selected" data-suite="motor_controller">⚙ Motor controller · 6 cases</button>
-      <button class="suite-btn" data-suite="power_supply">⚡ Power supply · 5 cases</button>
-      <button class="suite-btn" data-suite="sensor_frontend">📡 Sensor front-end · 5 cases</button>
+      <button class="suite-btn selected" data-suite="motor_controller">Motor controller · 6 cases</button>
+      <button class="suite-btn" data-suite="power_supply">Power supply · 5 cases</button>
+      <button class="suite-btn" data-suite="sensor_frontend">Sensor front-end · 5 cases</button>
     </div>
     <div class="deck">
       <article class="fw-card glass">
-        <div class="fw-top"><span class="fw-ver">v1.0.0</span><span class="tag tag-green">KNOWN-GOOD</span></div>
+        <div class="fw-top"><span class="fw-ver">v1.0.0</span><span class="tag tag-green">Known-good</span></div>
         <p>Production release. Establishes the golden baseline every future build is judged against.</p>
         <ul class="fw-specs"><li>Gain 1.000</li><li>Offset 1 mV</li><li>τ 50 ms</li><li>Noise 2 mV</li></ul>
         <button class="btn btn-block" data-preset="v1.0.0">Establish baseline</button>
       </article>
       <article class="fw-card glass fw-bad">
-        <div class="fw-top"><span class="fw-ver">v1.1.0</span><span class="tag tag-red">REGRESSED</span></div>
-        <p>The build that must never ship: gain drift, offset error, slower loop, 5× the noise.</p>
+        <div class="fw-top"><span class="fw-ver">v1.1.0</span><span class="tag tag-red">Regressed</span></div>
+        <p>Gain drift, offset error, a slower loop and five times the noise. This is the build the gate exists to stop.</p>
         <ul class="fw-specs"><li>Gain <b class="bad">1.180</b></li><li>Offset <b class="bad">80 mV</b></li><li>τ <b class="bad">90 ms</b></li><li>Noise <b class="bad">10 mV</b></li></ul>
         <button class="btn btn-block btn-danger" data-preset="v1.1.0">Deploy v1.1.0</button>
       </article>
       <article class="fw-card glass">
-        <div class="fw-top"><span class="fw-ver">v1.1.1</span><span class="tag tag-green">FIXED</span></div>
-        <p>Recalibrated gain/offset, faster loop, lower noise. This one earns promotion.</p>
+        <div class="fw-top"><span class="fw-ver">v1.1.1</span><span class="tag tag-green">Fixed</span></div>
+        <p>Recalibrated gain and offset, faster loop, lower noise. Expected to pass and be promoted.</p>
         <ul class="fw-specs"><li>Gain 1.005</li><li>Offset 2 mV</li><li>τ 48 ms</li><li>Noise 1.8 mV</li></ul>
         <button class="btn btn-block btn-success" data-preset="v1.1.1">Deploy v1.1.1</button>
       </article>
 
       <article class="fw-card glass fw-custom">
-        <div class="fw-top"><span class="fw-ver">Custom build</span><span class="tag tag-cyan">YOU DRIVE</span></div>
+        <div class="fw-top"><span class="fw-ver">Custom build</span><span class="tag tag-cyan">Custom</span></div>
         <label class="slider">Gain <output id="o-gain">1.000</output>
           <input type="range" id="s-gain" min="0.80" max="1.30" step="0.005" value="1.0"></label>
         <label class="slider">Offset <output id="o-offset">0 mV</output>
@@ -133,22 +130,22 @@
 
   <!-- ══════════ RESULTS ══════════ -->
   <section class="section" id="results-section">
-    <h2><span class="sec-num">02</span> Regression results</h2>
+    <h2>Regression results</h2>
     <p class="sec-sub" id="results-sub">No run yet this session — the suite checks steady-state accuracy, settling, bandwidth, offset, noise floor and saturation headroom.</p>
     <div class="cases" id="cases"></div>
   </section>
 
   <!-- ══════════ ANALYTICS ══════════ -->
   <section class="section" id="analytics-section">
-    <h2><span class="sec-num">03</span> Quality analytics</h2>
-    <p class="sec-sub">One passing run proves little. <b>Cpk</b> proves the process is capable
+    <h2>Quality analytics</h2>
+    <p class="sec-sub">A single passing run says little about the process. <b>Cpk</b> proves the process is capable
       (≥1.33 capable, ≥1.67 excellent); the <b>SPC trend</b> proves it is stable over time —
-      and makes a regressed build visible at a glance.</p>
+      A regressed build shows up as a point outside the band.</p>
     <div class="analytics-grid">
       <div class="glass panel analytics-panel">
         <div class="analytics-head">
           <h3>Repeatability &amp; Cpk study</h3>
-          <button class="btn btn-primary btn-sm" id="btn-cpk">Run 30× study</button>
+          <button class="btn btn-primary btn-sm" id="btn-cpk">Run 30-unit study</button>
         </div>
         <div id="cpk-summary" class="cpk-summary muted">Deploy a build, then run the study — it simulates a DUT population across 30 units.</div>
         <table class="tbl" id="cpk-table"><thead><tr><th>Case · metric</th><th>Mean</th><th>σ</th><th>Cpk</th><th>Verdict</th></tr></thead>
@@ -165,14 +162,14 @@
   <!-- ══════════ HISTORY / AUDIT ══════════ -->
   <section class="section two-col">
     <div>
-      <h2><span class="sec-num">04</span> Run history</h2>
+      <h2>Run history</h2>
       <div class="glass panel"><table class="tbl" id="history">
         <thead><tr><th>Run</th><th>Firmware</th><th>Status</th><th>Cases</th></tr></thead>
         <tbody><tr><td colspan="4" class="muted">No runs yet</td></tr></tbody>
       </table></div>
     </div>
     <div>
-      <h2><span class="sec-num">05</span> Audit trail</h2>
+      <h2>Audit trail</h2>
       <div class="glass panel"><ol class="audit" id="audit">
         <li class="muted">Every deploy, promotion and rollback is recorded here.</li>
       </ol></div>
@@ -181,16 +178,16 @@
 
   <!-- ══════════ ARCHITECTURE ══════════ -->
   <section class="section" id="architecture">
-    <h2><span class="sec-num">06</span> How it works</h2>
+    <h2>How it works</h2>
     <div class="arch">
-      <div class="arch-box glass"><b>Frontend</b><span>This dashboard — live verdicts, waveforms, custom-build lab</span></div><div class="arch-arrow">→</div>
+      <div class="arch-box glass"><b>Frontend</b><span>This dashboard — verdicts, waveforms, custom-build controls</span></div><div class="arch-arrow">→</div>
       <div class="arch-box glass"><b>FastAPI backend</b><span>Deploy gate, regression detector, rollback state machine</span></div><div class="arch-arrow">→</div>
       <div class="arch-box glass"><b>Hardware Abstraction Layer</b><span>Physics DUT simulator today · NI-DAQmx (PXI/cDAQ) backend ready</span></div><div class="arch-arrow">→</div>
       <div class="arch-box glass"><b>MongoDB</b><span>Runs, baselines, deployments &amp; append-only audit log</span></div>
     </div>
     <div class="principles">
       <article class="glass"><h3>Dual regression detection</h3><p>A build can be <i>in spec</i> yet still be a regression. Every metric is checked against absolute limits <b>and</b> drift from the golden baseline, with a warning band before failure.</p></article>
-      <article class="glass"><h3>Deterministic by design</h3><p>Seeded stimulus means identical firmware reproduces identical captures. A red build is a real regression — never measurement noise.</p></article>
+      <article class="glass"><h3>Deterministic by design</h3><p>Seeded stimulus means identical firmware reproduces identical captures. A failing build is a real regression, not measurement noise.</p></article>
       <article class="glass"><h3>Rollback is verified</h3><p>After rolling back, the full suite re-runs to prove the station is healthy. Firmware bundles are SHA-256 sealed; safety interlocks abort on over-temperature.</p></article>
     </div>
     <p class="stack">Python · FastAPI · MongoDB Atlas · Vercel · Docker · GitHub Actions CI · NI-DAQmx · JUnit XML</p>
