@@ -1,4 +1,8 @@
-# NI Projects
+# HIL Station Console — Firmware Test & Auto-Rollback System
+
+![HIL Station Console](docs/cover.svg)
+
+**Live demo:** [https://hil-regression-runner.onrender.com](https://hil-regression-runner.onrender.com) (free tier — first load may take ~50s to wake) · **License:** MIT · ⭐ Star this repo if you find it useful.
 
 Test & measurement engineering projects by **Ashith**, built for the NI / Emerson
 internship — each one deployable, tested, and documented like production work.
@@ -10,3 +14,18 @@ internship — each one deployable, tested, and documented like production work.
 
 Start with Project 1's [README](hil-regression-runner/README.md) — or run the
 60-second demo: `cd hil-regression-runner && python -m hil_runner.cli demo`
+
+
+## Roadmap
+
+- [ ] MongoDB Atlas persistence guide
+- [ ] Physical NI hardware validation report
+- [ ] More instrument drivers (serial, CAN)
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
