@@ -111,8 +111,11 @@ export HIL_SCHEDULE_MINUTES=60                # re-run suite hourly vs active fi
 
 - **Auth:** reads stay open for dashboards/monitors; every POST
   (deploy/baseline/rollback/reset/demo/repeatability) requires the
-  `X-API-Key` header (constant-time compared). The dashboard prompts once
-  and stores the key in the browser's local storage.
+  `X-API-Key` header (constant-time compared) when `HIL_API_KEY` is set.
+  On a non-simulator backend or with a flasher configured, mutations fail
+  closed (503) until the key is set — only the public simulator demo runs
+  keyless. The dashboard prompts once per tab and keeps the key in
+  `sessionStorage`, never `localStorage`. See `SECURITY.md`.
 - **Webhooks:** JSON POST on baseline / promotion / auto-rollback /
   manual rollback / flash failure / scheduled regression, with a
   Slack/Teams-compatible `text` field plus structured fields.

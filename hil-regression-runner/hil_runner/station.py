@@ -148,8 +148,8 @@ def station_status(config: dict, dut, *, auth_required: bool = False) -> dict:
         "identity": health.get("identity") or (
             "Simulated DUT (physics model, no hardware attached)" if simulated
             else health.get("backend", config["backend"])),
-        "host": health.get("host"),
-        "port": health.get("port"),
+        # Instrument host/port are deliberately not exposed: this status is
+        # served on the public health endpoint.
         "last_error": health.get("last_error"),
         "flasher_configured": bool((config.get("flasher") or {}).get("command")),
         "webhook_configured": bool(config.get("webhook_url")),

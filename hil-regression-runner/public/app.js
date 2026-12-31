@@ -52,19 +52,29 @@ function toast(title, body = "", bad = false) {
 
 async function api(path, options = {}) {
   const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
-  const key = localStorage.getItem("hil_api_key");
+  // API key lives in sessionStorage (this tab only, gone when it closes),
+  // never localStorage. Clear any key stored by older versions.
+  localStorage.removeItem("hil_api_key");
+  const key = sessionStorage.getItem("hil_api_key");
   if (key) headers["X-API-Key"] = key;
   let res = await fetch(path, { ...options, headers });
   if (res.status === 401) {
+    sessionStorage.removeItem("hil_api_key");
     const supplied = prompt("This station requires an API key for changes:");
     if (supplied) {
-      localStorage.setItem("hil_api_key", supplied);
+      sessionStorage.setItem("hil_api_key", supplied);
       headers["X-API-Key"] = supplied;
       res = await fetch(path, { ...options, headers });
     }
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || `${res.status} ${res.statusText}`);
+  if (!res.ok) {
+    // FastAPI validation errors carry detail as a list of objects.
+    const detail = Array.isArray(data.detail)
+      ? data.detail.map((d) => d.msg || JSON.stringify(d)).join("; ")
+      : data.detail;
+    throw new Error(detail || `${res.status} ${res.statusText}`);
+  }
   return data;
 }
 const post = (path, body = {}) =>

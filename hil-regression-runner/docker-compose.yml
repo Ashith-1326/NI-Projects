@@ -2,7 +2,7 @@ services:
   hil-runner:
     build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"  # local station only; put a reverse proxy in front to share
     environment:
       MONGODB_URI: mongodb://mongo:27017
       MONGODB_DB: hil_runner

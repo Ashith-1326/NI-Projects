@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -68,12 +69,15 @@ class FirmwareBundle:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> FirmwareBundle:
+        params = {str(k): float(v) for k, v in data.get("params", {}).items()}
+        if len(params) > 64 or not all(math.isfinite(v) for v in params.values()):
+            raise ValueError("bundle params must be finite numbers (max 64)")
         return cls(
             version=str(data["version"]),
-            params={k: float(v) for k, v in data.get("params", {}).items()},
-            notes=data.get("notes", ""),
-            checksum=data.get("checksum", ""),
-            signature=data.get("signature", ""),
+            params=params,
+            notes=str(data.get("notes", "")),
+            checksum=str(data.get("checksum", "")),
+            signature=str(data.get("signature", "")),
         )
 
     def to_dict(self) -> dict[str, Any]:

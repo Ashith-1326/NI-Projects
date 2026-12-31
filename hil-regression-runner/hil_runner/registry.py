@@ -56,7 +56,9 @@ def bundle_of(build: dict) -> FirmwareBundle:
         version=build["version"], params=dict(build.get("params") or {}),
         notes=build.get("notes", ""), checksum=build.get("checksum", ""),
         signature=build.get("signature", ""))
-    return bundle.seal() if not bundle.verify() else bundle
+    # Do NOT re-seal: if stored params were tampered with, the checksum
+    # mismatch must stay visible so signature verification can reject it.
+    return bundle
 
 
 def sync_build_statuses(store, *, active: str | None, last_known_good: str | None,

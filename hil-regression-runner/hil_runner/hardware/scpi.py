@@ -25,6 +25,7 @@ For kHz hardware-timed acquisition use the NI-DAQmx backend.
 from __future__ import annotations
 
 import math
+import re
 import socket
 import threading
 from typing import Self
@@ -109,6 +110,10 @@ class SCPIDevice:
 
     # -- raw SCPI ------------------------------------------------------------
     def _send_locked(self, command: str) -> None:
+        if "\n" in command or "\r" in command:
+            # One command per line: embedded newlines would let untrusted
+            # text (e.g. a firmware version) inject extra SCPI commands.
+            raise ValueError("SCPI command must be a single line")
         if self._sock is None:
             self._connect_locked()
         assert self._sock is not None
@@ -198,7 +203,8 @@ class SCPIDevice:
         self._params = {**DEFAULT_PARAMS, **bundle.params}
         if self.send_params:
             p = self._params
-            self.command(f':DUT:FIRMware "{bundle.version}"')
+            safe_version = re.sub(r"[^A-Za-z0-9._+\-]", "_", bundle.version)
+            self.command(f':DUT:FIRMware "{safe_version}"')
             self.command(f":DUT:PARameter:GAIN {p['gain']:.6f}")
             self.command(f":DUT:PARameter:OFFSet {p['offset']:.6f}")
             self.command(f":DUT:PARameter:TAU {p['time_constant_s']:.6f}")

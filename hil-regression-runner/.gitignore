@@ -10,4 +10,7 @@ results.xml
 *.egg-info/
 .ruff_cache/
 .env
+.env.*
+!.env.example
+station.json
 .vercel/

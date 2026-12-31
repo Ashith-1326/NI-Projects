@@ -69,7 +69,9 @@ class DeploymentManager:
         Raises FlashError (audited) when the vendor tool fails; callers
         decide whether that aborts (baseline) or rolls back (deploy)."""
         if self.flasher is not None:
-            self.store.audit("flash:start", f"{bundle.version} via {self.flasher.command_template}")
+            # Command template may contain paths/secrets and the audit log
+            # is publicly readable — record the event, not the command.
+            self.store.audit("flash:start", bundle.version)
             try:
                 result = self.flasher.flash(bundle)
             except FlashError as exc:

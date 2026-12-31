@@ -21,6 +21,7 @@ Disabled unless configured: with no command, deploys are simulated
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import subprocess
 import tempfile
@@ -53,12 +54,17 @@ class Flasher:
     def flash(self, bundle: FirmwareBundle) -> FlashResult:
         start = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="hil-flash-") as tmp:
-            bundle_file = Path(tmp) / f"firmware-{bundle.version}.json"
+            # Version is untrusted input: strip anything that could traverse
+            # out of the temp dir, and substitute placeholders AFTER shlex
+            # splitting so a version can never inject extra argv tokens.
+            safe_version = re.sub(r"[^A-Za-z0-9._+\-]", "_", bundle.version)
+            safe_version = safe_version.strip(".") or "bundle"
+            bundle_file = Path(tmp) / f"firmware-{safe_version}.json"
             bundle_file.write_text(json.dumps(bundle.to_dict(), indent=2))
-            rendered = (self.command_template
-                        .replace("{file}", str(bundle_file))
-                        .replace("{version}", bundle.version))
-            argv = shlex.split(rendered)
+            argv = [token.replace("{file}", str(bundle_file))
+                    .replace("{version}", bundle.version)
+                    for token in shlex.split(self.command_template)]
+            rendered = " ".join(argv)
             if not argv:
                 raise FlashError("flasher command rendered to nothing")
             try:
@@ -66,7 +72,7 @@ class Flasher:
                                       timeout=self.timeout_s)
             except subprocess.TimeoutExpired as exc:
                 raise FlashError(
-                    f"flasher timed out after {self.timeout_s:.0f}s: {rendered}") from exc
+                    f"flasher timed out after {self.timeout_s:.0f}s") from exc
             except OSError as exc:
                 raise FlashError(f"flasher could not start ({argv[0]}): {exc}") from exc
         output = (proc.stdout + proc.stderr).strip()
